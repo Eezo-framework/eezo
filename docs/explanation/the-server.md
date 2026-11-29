@@ -84,9 +84,69 @@ Under `/eezo`, on every eezo server:
 eezo logs through the JDK's `System.Logger`. Jetty and HikariCP log through SLF4J, and the
 http and db artifacts each bring `slf4j-jdk14` so those lines land in `java.util.logging` too.
 One backend, one format on stderr, nothing configured. The loggers are `io.eezo.http`,
-`io.eezo.db` and `io.eezo.live`, beside `org.eclipse.jetty` and `com.zaxxer.hikari`.
-[Using Logback](../how-to/use-logback.md) is the swap, and it's two build lines that have to
-go together.
+`io.eezo.http.access`, `io.eezo.db` and `io.eezo.live`, beside `org.eclipse.jetty` and
+`com.zaxxer.hikari`. [Using Logback](../how-to/use-logback.md) is the swap, and it's two build
+lines that have to go together.
+
+### The request id
+
+Every request is answered under a request id. A caller that sends `X-Request-Id` keeps its own,
+which is how an id a load balancer assigned carries on through eezo's log, as long as it's one to
+128 letters, digits, dots, underscores, colons or hyphens. Anything else, a line break or a
+space for one, could forge a line in the log, so it's replaced, and a request that arrives
+without one is given a fresh random UUID. The response hands the id back in `X-Request-Id`, the
+error pages included, since an error page is the response someone quotes when they report a
+problem. It's always the id the request was answered under, exactly once: a handler that sets
+`X-Request-Id` itself is overruled, since the lines already logged for the request name eezo's
+id and a response quoting another would point at lines that don't exist. That holds for the
+error page Jetty writes itself when a response can't be sent as it is, a handler's
+`Content-Length` that disagrees with its body for one: it carries the id too. The line eezo logs for
+a server fault ends in the same `request_id=`, so the id someone quotes from an error page finds
+the stack trace that explains it.
+
+`RequestId.current` is the id of the request the calling thread is answering, so a handler, a
+guard or a query several calls below one can name it in a line of its own without anything
+passing it down. It's held in a `ScopedValue` on the request's virtual thread, which means a
+thread the request didn't start, a live page's own or one a handler spawned, sees `None`.
+
+### The access log
+
+Each answered request leaves one line on `io.eezo.http.access`, at `INFO`, once Jetty reports the
+exchange complete:
+
+```
+method=GET path=/posts/42 route=/posts/:id status=200 bytes=1834 duration_ms=12.031 request_id=3fa85f64-5717-4562-b3fc-2c963f66afa6
+```
+
+The fields are `key=value` pairs (logfmt), which log tools read without a pattern of their own.
+`route` is the pattern that answered, so lines group by route however many paths it serves; a
+request no route matched has none. The path goes without its query, because the query is where
+tokens and personal data most often ride. It's Jetty's canonical path rather than the request's
+own spelling: an escaped letter or digit is decoded, so `/posts/%34%32` is logged as `/posts/42`,
+while an escape for a character a path can't hold bare, `%20` for a space, stays as it was. A value
+that would hold a space, a quote or a line break is quoted and escaped all the same, so a caller
+can't forge a line.
+
+The numbers are Jetty's account of what went out, not eezo's plan for it. `status` is the status
+sent. `bytes` is the body bytes handed to the connection, so a `HEAD` response, or a `204` or
+`304`, counts none. `duration_ms` runs from the request's arrival to the moment the server's write
+completed: a large page to a slow client shows in it, because the server waits for the connection
+to take the bytes, but the server can't see when the client finished reading. A write that failed,
+a client gone mid response for one, adds `failure=` and the reason's class name, and has no
+`bytes`: Jetty counts the body before it writes any of it, so the count on offer would claim the
+whole page reached a client that left partway, and how much did isn't known. Every number is in
+ASCII digits whatever the JVM's locale.
+
+A WebSocket upgrade gets a line once its handshake response is sent: a `101` with `bytes=0` when
+it was accepted, the refusal otherwise, and `failure=` for a handshake the client abandoned before
+the `101` got out. The socket itself runs on long after and leaves no line.
+
+Two kinds of request leave no line. `GET /eezo/health`, which a platform asks every few seconds
+and whose lines would outnumber everyone else's. And every request to the dev server, whose log
+is the dev console's pane, which a line for each stylesheet, script and reload socket would
+bury. Nor does a request Jetty refuses before eezo is handed it, a path holding a raw control
+character or headers past Jetty's limit, since eezo never sees one. Turning the log off is a
+level: `io.eezo.http.access.level = OFF` in the logging configuration.
 
 ## Where to go next
 

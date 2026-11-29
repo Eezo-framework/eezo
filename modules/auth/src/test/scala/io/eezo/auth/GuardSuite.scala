@@ -35,6 +35,8 @@ class GuardSuite extends munit.FunSuite {
   import GuardSuite.*
   import SignInFixtures.*
 
+  quietAccessLog()
+
   case class User(id: Id[User], email: String, password: Password)
 
   private val ann  = User(Id.gen(), "ann@example.com", cheap)
@@ -1302,6 +1304,18 @@ class GuardSuite extends munit.FunSuite {
 }
 
 object GuardSuite {
+
+  /** The access log's logger, held: `LogManager` keeps a logger only weakly, and a setting made on
+    * one nobody holds is gone with the next collection.
+    */
+  private val access: java.util.logging.Logger =
+    java.util.logging.Logger.getLogger("io.eezo.http.access")
+
+  /** The access log writes a line for every request the suite's servers answer, so its lines are
+    * kept out of the test output, as `http`'s `ServerFixtures` keeps them. Production logging is
+    * untouched, since this runs in the test JVM alone.
+    */
+  def quietAccessLog(): Unit = access.setUseParentHandlers(false)
 
   /** `secret`, hashed at strength 4. Precomputed, so no test but `PasswordSuite` pays for a hash.
     */

@@ -343,6 +343,20 @@ origin, by the wrong user or for an unknown or taken page by closing it with a 4
 as a generic error frame and a log line, a dead connection by closing.
 _Avoid_: handler, catch, error handler, middleware
 
+### Observability
+
+**Request id**:
+The name a request is answered under: the one the caller sent in `X-Request-Id` when it is safe
+to keep, a fresh one otherwise. The response hands it back, the access log line names it, and so
+can any line written on the request's thread while it is answered, so one request's lines can be
+found among everyone's.
+_Avoid_: correlation id, trace id, transaction id
+
+**Access log**:
+One line per answered request, written once its response is out: method, path, the route that
+answered, status, size, duration and request id. The health check and the dev server leave none.
+_Avoid_: request log, audit log, HTTP log
+
 ### Outbound client
 
 **Content**:

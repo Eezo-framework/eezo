@@ -26,6 +26,8 @@ import io.eezo.http.{Handler, HttpServer, Method, PathPattern, Response, Route, 
   */
 class EezoAppSuite extends munit.FunSuite {
 
+  io.eezo.live.LiveServerFixtures.quietAccessLog()
+
   private val client = HttpClient.newHttpClient()
 
   /** An application that records, instead of serving, whether a `Database` was installed. Under

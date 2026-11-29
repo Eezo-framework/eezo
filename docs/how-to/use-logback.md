@@ -37,6 +37,10 @@ The loggers to tune in `logback.xml`:
 
 ```xml
 <logger name="io.eezo" level="INFO"/>
+<logger name="io.eezo.http.access" level="INFO"/>
 <logger name="org.eclipse.jetty" level="WARN"/>
 <logger name="com.zaxxer.hikari" level="WARN"/>
 ```
+
+`io.eezo.http.access` is the access log, one line per request, and `OFF` drops it while keeping
+the rest of eezo's lines.

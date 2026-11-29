@@ -26,7 +26,7 @@ import org.eclipse.jetty.server.Server
   */
 trait ServerFixtures { self: munit.FunSuite =>
 
-  ServerFixtures.quietJetty()
+  ServerFixtures.quietServer()
 
   /** The address every request to the suite's own server goes to, spelled out so that the far end
     * check in [[serving]] and the requests it vouches for agree on it: `localhost` resolves to
@@ -242,10 +242,21 @@ object ServerFixtures {
     */
   private val jetty: Logger = Logger.getLogger("org.eclipse.jetty")
 
+  /** The access log's logger, held for the same reason. */
+  private val access: Logger = Logger.getLogger("io.eezo.http.access")
+
   /** Jetty announces every start and stop at `INFO` through `java.util.logging`, the backend the
     * build binds SLF4J to, and a suite starts a server per test: the lines would bury the summary.
     * Only what Jetty warns about reaches the test output. Production logging is untouched, since
     * this runs in the test JVM alone.
+    *
+    * The access log writes a line for every request every suite sends, so its lines are kept out of
+    * the output too. They are cut off from the console rather than turned down, because a suite
+    * that reads them adds a handler of its own to the logger, and a level would silence that
+    * handler as well.
     */
-  def quietJetty(): Unit = jetty.setLevel(Level.WARNING)
+  def quietServer(): Unit = {
+    jetty.setLevel(Level.WARNING)
+    access.setUseParentHandlers(false)
+  }
 }
