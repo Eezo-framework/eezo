@@ -164,36 +164,20 @@ private[sbt] object DevCommand {
     else {
       val rootId = extracted.structure.rootProject(extracted.currentRef.build)
       val eezo   = pluginProjects(extracted)
-      // A project the launcher already selected, `reminders` for one, is not the aggregate. Do
-      // not look at the build root and take a sibling that does enable the plugin.
-      if (extracted.currentRef.project != rootId) {
-        System.out.println(projectRefusal(eezo))
-        Left(state.fail)
-      } else {
-        val projects = extracted.structure.allProjectRefs.map { ref =>
-          ModuleChoice.Project(ref.project, extracted.get(ref / baseDirectory))
-        }
-        val choice = ModuleChoice.choose(
-          cwd = new File(sys.props("user.dir")),
-          buildRoot = extracted.get(baseDirectory),
-          projects = projects,
-          explicit = None
-        )
-        ModuleChoice.forConsole(choice, eezo, rootId) match {
-          case Right(id) =>
-            extracted.structure.allProjectRefs.find(_.project == id) match {
-              case Some(ref) =>
-                val session = extracted.session
-                val next    = session.setCurrent(ref.build, ref.project, session.currentEval)
-                Right(Project.setProject(next, extracted.structure, state))
-              case None =>
-                System.out.println(projectRefusal(eezo))
-                Left(state.fail)
-            }
-          case Left(candidates) =>
-            System.out.println(projectRefusal(candidates))
-            Left(state.fail)
-        }
+      ModuleChoice.forConsole(extracted.currentRef.project, rootId, eezo) match {
+        case Right(id) =>
+          extracted.structure.allProjectRefs.find(_.project == id) match {
+            case Some(ref) =>
+              val session = extracted.session
+              val next    = session.setCurrent(ref.build, ref.project, session.currentEval)
+              Right(Project.setProject(next, extracted.structure, state))
+            case None =>
+              System.out.println(projectRefusal(eezo))
+              Left(state.fail)
+          }
+        case Left(candidates) =>
+          System.out.println(projectRefusal(candidates))
+          Left(state.fail)
       }
     }
   }

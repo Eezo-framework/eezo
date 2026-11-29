@@ -244,7 +244,7 @@ eezo_abs() { # <dir>
 
 eezo_build_root() { # <start> ; prints the directory that holds build.sbt
   local dir parent
-  dir="$(eezo_abs "$1")" || return 1
+  dir="$(cd "$1" && pwd -L)" || return 1
   while [ ! -f "$dir/build.sbt" ]; do
     parent="$(dirname "$dir")"
     [ "$parent" != "$dir" ] || return 1
@@ -270,7 +270,7 @@ eezo_under() { # <root> <rel> ; absolute base, even when the directory is not th
 
 # id<TAB>absolute-base per line. Returns 2 when the build names projects this cannot read.
 eezo_projects_of() { # <root>
-  local root="$1" text="" f chunk saw=0 n=0 line id rel base
+  local root="$1" text="" f chunk saw=0 n=0 line id rel base enabled declarations
   local files=()
   [ -f "$root/build.sbt" ] && files+=("$root/build.sbt")
   if [ -d "$root/project" ]; then
@@ -284,9 +284,11 @@ eezo_projects_of() { # <root>
     chunk="$(sed -e 's|//.*||' "$f" | tr '\n' ' ')"
     text="${text} ${chunk}"
   done
-  if printf '%s' "$text" | grep -qE 'project[[:space:]]+in[[:space:]]+file|project[[:space:]]*\.[[:space:]]*in[[:space:]]*\([[:space:]]*file|[[:space:]]Project[[:space:]]*\('; then
+  if printf '%s' "$text" | sed -E 's/"([^"\\]|\\.)*"/""/g' | grep -qE '=[[:space:]]*\(?[[:space:]]*project[[:space:]]+in[[:space:]]+file|=[[:space:]]*project[[:space:]]*\.[[:space:]]*in[[:space:]]*\([[:space:]]*file|(^|[^A-Za-z0-9_])Project[[:space:]]*\('; then
     saw=1
   fi
+  declarations="$(printf '%s' "$text" | sed -E 's/[[:space:]]+lazy[[:space:]]+val[[:space:]]+/\
+val /g')"
   eezo_emit_projects() {
     local pattern="$1" kind="$2"
     while IFS= read -r line; do
@@ -299,13 +301,25 @@ eezo_projects_of() { # <root>
       rel="$(printf '%s' "$line" | sed -nE 's/.*file[[:space:]]*\([[:space:]]*"([^"]+)".*/\1/p')"
       [ -n "$id" ] && [ -n "$rel" ] || continue
       base="$(eezo_under "$root" "$rel")" || return 1
-      printf '%s\t%s\n' "$id" "$base"
+      enabled=""
+      if printf '%s\n' "$declarations" | grep -qE "val[[:space:]]+$id[[:space:]]*=[^;]*enablePlugins[[:space:]]*\([^)]*EezoPlugin"; then enabled=eezo; fi
+      printf '%s\t%s\t%s\n' "$id" "$base" "$enabled"
       n=$((n + 1))
     done < <(printf '%s' "$text" | grep -oE "$pattern" || true)
   }
   eezo_emit_projects 'val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*\(?[[:space:]]*project[[:space:]]+in[[:space:]]+file[[:space:]]*\([[:space:]]*"[^"]+"' val
   eezo_emit_projects 'val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*project[[:space:]]*\.[[:space:]]*in[[:space:]]*\([[:space:]]*file[[:space:]]*\([[:space:]]*"[^"]+"' val
   eezo_emit_projects 'Project[[:space:]]*\([[:space:]]*"[^"]+"[[:space:]]*,[[:space:]]*file[[:space:]]*\([[:space:]]*"[^"]+"' project
+  # The bare sbt form uses the val name as the project directory.
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if printf '%s' "$line" | grep -qE '=[[:space:]]*\(?[[:space:]]*project[[:space:]]*(in([[:space:]]|\()|\.[[:space:]]*in[[:space:]]*\()'; then continue; fi
+    id="$(printf '%s' "$line" | sed -nE 's/.*val[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\1/p')"
+    [ -n "$id" ] || continue
+    base="$(eezo_under "$root" "$id")" || return 1
+    printf '%s\t%s\n' "$id" "$base"
+    n=$((n + 1))
+  done < <(printf '%s\n' "$declarations" | grep -E 'val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*\(?[[:space:]]*project([[:space:]]|[.)]|$)' || true)
   unset -f eezo_emit_projects
   if [ "$n" -eq 0 ] && [ "$saw" -eq 1 ]; then
     return 2
@@ -330,12 +344,13 @@ eezo_join() { # ids...
 # Prints the selected id, or nothing when the build is the one root project. Errors name --project.
 eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>base
   local cwd="$1" root="$2" explicit="$3"
-  local -a ids=() bases=()
-  local id base i len best="" bestbase="" bestlen=-1
-  while IFS=$'\t' read -r id base; do
+  local -a ids=() bases=() enableds=()
+  local id base enabled i len best="" bestbase="" bestenabled="" bestlen=-1
+  while IFS=$'\t' read -r id base enabled; do
     [ -n "$id" ] || continue
     ids+=("$id")
     bases+=("$base")
+    enableds+=("$enabled")
   done
   if [ -n "$explicit" ]; then
     for i in "${!ids[@]}"; do
@@ -361,14 +376,14 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
       if [ "$len" -gt "$bestlen" ]; then
         best="${ids[$i]}"
         bestbase="${bases[$i]}"
+        bestenabled="${enableds[$i]}"
         bestlen=$len
       fi
     fi
   done
-  # A project at file(".") has the build root as its base, so it matches every directory under
-  # the root. Nested modules win over that. The aggregate itself is not a module: several projects
-  # at the root stay a refusal, and a sibling directory is unmatched rather than root.
-  if [ -n "$best" ] && { [ "${#ids[@]}" -eq 1 ] || [ "$bestbase" != "$root" ]; }; then
+  # Nested modules win over a project at the build root. A root project is selectable in a
+  # multi-project build only when its declaration explicitly enables EezoPlugin.
+  if [ -n "$best" ] && { [ "${#ids[@]}" -eq 1 ] || [ "$bestbase" != "$root" ] || [ "$bestenabled" = eezo ]; }; then
     printf '%s\n' "$best"
     return 0
   fi
@@ -401,15 +416,17 @@ eezo_resolve() { # <cwd> [explicit]
     echo "eezo: cannot read $start." >&2
     return 1
   }
-  root="$(eezo_build_root "$cwd")" || {
+  root="$(eezo_build_root "$start")" || {
     echo "eezo: no build.sbt found from $start upward." >&2
     return 1
   }
+  root="$(eezo_abs "$root")" || return 1
   set +e
   projects="$(eezo_projects_of "$root")"
   code=$?
   set -e
   if [ "$code" -eq 2 ]; then
+    if [ -n "$explicit" ]; then printf '%s\t%s\n' "$root" "$explicit"; return 0; fi
     echo "eezo: could not read the projects in $root. Pass --project <id>." >&2
     return 1
   fi
@@ -464,7 +481,7 @@ eezo_scoped_command() { # <kind> <module> [args...]
 
 enter_module() {
   local resolved
-  resolved="$(eezo_resolve "$(pwd -P)" "$EEZO_PROJECT")" || return 1
+  resolved="$(eezo_resolve "$PWD" "$EEZO_PROJECT")" || return 1
   EEZO_BUILD_ROOT="${resolved%%$'\t'*}"
   EEZO_MODULE="${resolved#*$'\t'}"
   cd "$EEZO_BUILD_ROOT"
@@ -497,7 +514,7 @@ dev() { # [--no-tui | --json]
   fi
   # The older plugin's console is lines already, so `--no-tui` changes nothing here, and it has
   # no event stream, so `--json` gets the lines too.
-  dev_legacy "$scoped"
+  dev_legacy "$(eezo_scoped_command dev "$EEZO_MODULE")"
 }
 
 # ---- the console built here, for a project on an older plugin ------------------------------

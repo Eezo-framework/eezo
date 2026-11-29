@@ -60,9 +60,8 @@ err="$(eezo_resolve "$multi" 2>&1 >/dev/null)"
 code=$?
 set -e
 [ "$code" -ne 0 ] || fail "root with several projects should refuse"
-printf '%s' "$err" | grep -q "hello" || fail "refusal should name hello: $err"
-printf '%s' "$err" | grep -q "todo" || fail "refusal should name todo: $err"
-printf '%s' "$err" | grep -q -- "--project" || fail "refusal should name --project: $err"
+assert_eq "$code" 1 "ambiguous exit code"
+assert_eq "$err" "eezo: $(cd "$multi" && pwd -P) has several projects. Pass --project <id>. Projects: hello, todo, api." "ambiguous refusal"
 
 resolved="$(eezo_resolve "$multi" hello)"
 assert_eq "$(module_of "$resolved")" "hello" "explicit id at the root"
@@ -72,13 +71,16 @@ err="$(eezo_resolve "$multi/hello" nope 2>&1 >/dev/null)"
 code=$?
 set -e
 [ "$code" -ne 0 ] || fail "unknown project should refuse"
-printf '%s' "$err" | grep -q "nope" || fail "unknown project should name the id: $err"
+assert_eq "$code" 1 "unknown project exit code"
+assert_eq "$err" "eezo: unknown project 'nope'. Projects: hello, todo, api. Pass --project <id>." "unknown project refusal"
 
 set +e
 err="$(eezo_resolve "$multi/hello-extra" 2>&1 >/dev/null)"
 code=$?
 set -e
 [ "$code" -ne 0 ] || fail "a sibling directory must not select hello"
+assert_eq "$code" 1 "unmatched exit code"
+assert_eq "$err" "eezo: $(cd "$multi/hello-extra" && pwd -P) is not inside a project of $(cd "$multi" && pwd -P). Pass --project <id>. Projects: hello, todo, api." "unmatched refusal"
 
 withroot="$TMP/withroot"
 mkdir -p "$withroot/app" "$withroot/lib" "$withroot/app-extra"
@@ -150,5 +152,65 @@ code=$?
 set -e
 [ "$code" -ne 0 ] || fail "a missing build should refuse"
 printf '%s' "$err" | grep -q "build.sbt" || fail "missing build should say so: $err"
+
+# Exercise the dispatch errors through the real script, before sbt can start.
+assert_refusal() { # expected message, arguments
+  local expected="$1" err code
+  shift
+  set +e
+  err="$(bash "$ROOT/bin/eezo" "$@" 2>&1 >/dev/null)"
+  code=$?
+  set -e
+  assert_eq "$code" 1 "dispatch exit code: $*"
+  assert_eq "$err" "$expected" "dispatch refusal: $*"
+}
+assert_refusal "eezo: --project needs a project id" --project
+assert_refusal "eezo: --project needs a project id" --project=
+for command in new deploy upgrade; do
+  assert_refusal "eezo: --project is not used with $command" --project hello "$command"
+done
+assert_refusal "eezo: --project is not used with this command" --project hello nonsense
+assert_refusal "eezo: --project needs a command." --project hello
+
+# Call dev with stubs so the test checks what reaches the old plugin, not just the builder.
+for flag in --no-tui --json; do
+  actual="$(
+    need_sbt() { :; }
+    pinned_since() { return 1; }
+    dev_legacy() { printf '%s' "$1"; }
+    EEZO_MODULE=hello
+    dev "$flag"
+  )"
+  assert_eq "$actual" "project hello; eezoDev" "legacy $flag command"
+done
+
+rootapp="$TMP/rootapp"
+mkdir -p "$rootapp/src" "$rootapp/lib"
+cat > "$rootapp/build.sbt" <<'EOF'
+lazy val root = (project in file(".")).enablePlugins(EezoPlugin)
+lazy val lib = project in file("lib")
+EOF
+assert_eq "$(module_of "$(eezo_resolve "$rootapp")")" root "root application"
+assert_eq "$(module_of "$(eezo_resolve "$rootapp/src")")" root "root application source"
+assert_eq "$(module_of "$(eezo_resolve "$rootapp/lib")")" lib "nested module wins"
+
+bare="$TMP/bare"
+mkdir -p "$bare/hello" "$bare/todo"
+printf 'lazy val hello = project\nlazy val todo = project\n' > "$bare/build.sbt"
+assert_eq "$(module_of "$(eezo_resolve "$bare/hello")")" hello "bare project directory"
+assert_eq "$(module_of "$(eezo_resolve "$bare" todo)")" todo "bare explicit project"
+
+printf 'description := "The bookshelf Project (a demo)"\n' > "$single/build.sbt"
+assert_eq "$(module_of "$(eezo_resolve "$single/src")")" "" "project text in a string"
+assert_eq "$(module_of "$(eezo_resolve "$bad" hello)")" hello "explicit unreadable project"
+
+# Symlinks may require a Windows privilege; exercise them wherever creation is available.
+outside="$TMP/outside"
+mkdir -p "$outside/src"
+if ln -s "$outside" "$multi/link" 2>/dev/null; then
+  printf '\nlazy val linked = project in file("link")\n' >> "$multi/build.sbt"
+  resolved="$(cd "$multi/link/src" && eezo_resolve "$PWD")"
+  assert_eq "$(module_of "$resolved")" linked "symlink module"
+fi
 
 echo "eezo module choice: ok"

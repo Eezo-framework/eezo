@@ -11,11 +11,11 @@ tutorials build; the version string in them changes with every commit.
 draws: the log, the compile errors, the route table, the schema drift and the Config's variables
 as panes, and the schema commands on keys ([the dev loop](../explanation/the-dev-loop.md) describes it). Everything else
 forwards to the application's own `main`. Standing in a module, that is
-`sbt "<id>/run <command> <args>"`. A build with one project keeps `sbt "run <command> <args>"`.
+`sbt "<id>/run <command> <args>"`. A build with no declared projects keeps `sbt "run <command> <args>"`; a build with one declared project scopes the command to that project.
 `eezo db status` and `sbt "run db status"` are the same code path, and so is the sbt task
 `eezoStatus`. A module directory is a valid place to stand: the launcher walks up to the build
 root, selects the project that contains that directory, and runs sbt from the build root. At a
-build root with several projects, name one with `--project`.
+build root with several projects, name one with `--project` unless the root project itself enables EezoPlugin. If the launcher cannot read a project declaration, `--project` passes the id through to sbt.
 
 The application's `main` is inherited from its entry trait. Each layer adds its commands: the
 http layer's two at the top level, and the database layer's eight under one namespace, `db`, so
