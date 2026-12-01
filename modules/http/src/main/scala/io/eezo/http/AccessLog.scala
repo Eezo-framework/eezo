@@ -10,12 +10,16 @@ import org.eclipse.jetty.server.Response as JettyResponse
 
 /** One line per request the server answered, on the logger `io.eezo.http.access`, at `INFO`.
   *
-  * The line is a row of `key=value` fields, the shape log tools read without a pattern of their own
-  * (logfmt), in a fixed order:
+  * The line is the log record's message, a row of `key=value` fields, the shape log tools read
+  * without a pattern of their own (logfmt), in a fixed order:
   *
   * ```
   * method=GET path=/posts/42 route=/posts/:id status=200 bytes=1834 duration_ms=12.031 request_id=3fa85f64-5717-4562-b3fc-2c963f66afa6
   * ```
+  *
+  * What is printed around the message is the logging backend's: `java.util.logging`'s default
+  * format puts every record on two lines, and `docs/explanation/the-server.md` shows the format
+  * that keeps it on one.
   *
   * `route` is the pattern of the route that answered, so lines group by route however many paths it
   * serves, and it is left out when no route answered, a 404 for one. The path is Jetty's canonical
@@ -29,7 +33,7 @@ import org.eclipse.jetty.server.Response as JettyResponse
   * suppresses, counts none. A write that failed has no `bytes` at all: Jetty counts the body it was
   * handed before it writes any of it, so the only count on offer would claim the whole body reached
   * a client that dropped the connection partway, and how much did is not known. The duration runs
-  * from the moment the server was handed the request to the moment its write completed on the
+  * from the moment the request's first bytes arrived to the moment its write completed on the
   * server's side: a large page to a slow client shows in it, because the server waits on the
   * connection to take the bytes, but the server cannot see when the client finished reading. A
   * failed write adds `failure=` and the exception's class name.
@@ -65,27 +69,45 @@ private[http] object AccessLog {
     */
   def enabled: Boolean = log.isLoggable(Level.INFO)
 
-  /** Writes the line for `request` once Jetty reports it complete, successfully or not.
+  /** What the line says beyond Jetty's account of the exchange, settled by the request's thread
+    * while it is answered: the method the route was matched with, which starts as the one the
+    * request `arrived` with, and the pattern of the route that matched, once one has.
     *
-    * `entry` is asked at that moment, with the status Jetty sent and the body bytes it wrote, none
-    * when the write failed, so what it reads of the request's own progress, the route that matched
-    * and the method it was matched with, is whatever the handler's thread had settled by the time
-    * the response was written. Jetty completes a request only after its response is written, so
-    * those writes come before this read. The clock is read first, so the duration does not include
-    * building the line. A failure is named by its class, `EofException` for a client that went
-    * away, because its message is Jetty's and can repeat the path.
+    * The line reads them on whichever thread Jetty completes the request on, which need not be the
+    * one that wrote them. Jetty completes a request only after its response is written, so the
+    * writes come first, and the fields are volatile so that the read sees them without leaning on
+    * how Jetty orders its own threads.
     */
-  def onCompletion(request: JettyRequest, response: JettyResponse, started: Long)(
-      entry: (Int, Option[Long]) => Entry
+  final class Noted(arrived: String) {
+    @volatile var method: String        = arrived
+    @volatile var route: Option[String] = None
+  }
+
+  /** Writes the line for `request` once Jetty reports it complete, successfully or not, with the
+    * status Jetty sent, the body bytes it wrote, none when the write failed, and what `noted` holds
+    * by then.
+    *
+    * The duration runs from the moment Jetty began reading the request off the connection, so time
+    * spent waiting for slow headers or in the handlers ahead of eezo's is counted. The clock is
+    * read first, so the duration does not include building the line. A failure is named by its
+    * class, `EofException` for a client that went away, because its message is Jetty's and can
+    * repeat the path.
+    */
+  def onCompletion(
+      request: JettyRequest,
+      response: JettyResponse,
+      path: String,
+      id: String,
+      noted: Noted
   ): Unit =
     JettyRequest.addCompletionListener(
       request,
       failure => {
-        val nanos  = System.nanoTime() - started
+        val nanos  = System.nanoTime() - request.getBeginNanoTime
         val status = response.getStatus
         val failed = Option(failure).map(_.getClass.getSimpleName)
         val bytes  = if (failed.isEmpty) Some(delivered(request, response, status)) else None
-        write(entry(status, bytes), nanos, failed)
+        write(Entry(noted.method, path, noted.route, status, bytes, id), nanos, failed)
       }
     )
 

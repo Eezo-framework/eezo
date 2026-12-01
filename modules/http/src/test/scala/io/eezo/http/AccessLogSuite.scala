@@ -277,9 +277,9 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
   test("the health check carries an id but leaves no line") {
     logging { log =>
       serving(RouteTable.empty) { (_, port) =>
-        val response = send(port, "GET", HttpServer.HealthPath, None, ids("probe"))
-        assertEquals(response.statusCode(), 200)
-        assertEquals(header(response), Some("probe"))
+        val answered = followedUp(port, HttpServer.HealthPath, "probe")
+        assert(answered.startsWith("HTTP/1.1 200 "), clue(answered))
+        assert(carriesId(answered, "probe"), clue(answered))
         log.absent("probe")
       }
     }
@@ -288,10 +288,31 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
   test("the dev server carries an id but leaves no line") {
     logging { log =>
       serving(echo, dev = true) { (_, port) =>
-        val response = send(port, "GET", "/posts/1", None, ids("developing"))
-        assertEquals(response.statusCode(), 200)
-        assertEquals(header(response), Some("developing"))
+        val answered = followedUp(port, "/posts/1", "developing")
+        assert(answered.startsWith("HTTP/1.1 200 "), clue(answered))
+        assert(carriesId(answered, "developing"), clue(answered))
         log.absent("developing")
+      }
+    }
+  }
+
+  test("the duration runs from the request's arrival, so headers that come in slowly count") {
+    logging { log =>
+      serving(echo) { (_, port) =>
+        connected(port) { socket =>
+          val out = socket.getOutputStream
+          out.write(s"GET /posts/1 HTTP/1.1\r\nHost: $Loopback:$port\r\n".getBytes("US-ASCII"))
+          out.flush()
+          // The request has arrived but is not complete, so no handler has it yet.
+          Thread.sleep(300)
+          out.write(
+            s"${RequestId.Header}: unhurried\r\nConnection: close\r\n\r\n".getBytes("US-ASCII")
+          )
+          out.flush()
+          socket.getInputStream.readAllBytes(): Unit
+        }
+        val duration = log.await("unhurried")("duration_ms")
+        assert(duration.toDouble >= 300, clue(duration))
       }
     }
   }
@@ -464,23 +485,52 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
   // Helpers.
 
-  /** A raw connection to the suite's server for `talk`, then reset.
+  /** A raw connection to the suite's server for `talk`, then closed.
     *
-    * A reset rather than a close, so the server's next write to the connection fails at once, which
-    * is what the tests using this are about. Reads give up after ten seconds, so a server that
-    * never answers fails the test rather than holding the run, and the reset happens in a
-    * `finally`, so a test that fails partway leaves no connection behind.
+    * Reads give up after ten seconds, so a server that never answers fails the test rather than
+    * holding the run, and the close happens in a `finally`, so a test that fails partway leaves no
+    * connection behind. With `reset`, the close is a reset, so the server's next write to the
+    * connection fails at once.
     */
-  private def resetting(port: Int)(talk: Socket => Unit): Unit = {
+  private def connected(port: Int, reset: Boolean = false)(talk: Socket => Unit): Unit = {
     val socket = new Socket()
     socket.connect(new InetSocketAddress(Loopback, port), connectTimeout.toMillis.toInt)
     socket.setSoTimeout(10_000)
     try talk(socket)
     finally {
-      socket.setSoLinger(true, 0)
+      if (reset) socket.setSoLinger(true, 0)
       socket.close()
     }
   }
+
+  /** A raw connection for `talk`, then reset, for a write the client abandons. */
+  private def resetting(port: Int)(talk: Socket => Unit): Unit = connected(port, reset = true)(talk)
+
+  /** Sends `GET path` under the request id `id`, then a second request on the same connection, and
+    * gives back both responses as the server wrote them.
+    *
+    * Jetty answers a connection's requests one at a time, and runs a request's completion
+    * listeners, where its access log line is written, before it starts on the next. So once the
+    * second response has been read, the first request's line has been written if it was ever going
+    * to be, and a test can say there is none without waiting on a clock.
+    */
+  private def followedUp(port: Int, path: String, id: String): String = {
+    var answered = ""
+    connected(port) { socket =>
+      socket.getOutputStream.write(
+        (s"GET $path HTTP/1.1\r\nHost: $Loopback:$port\r\n${RequestId.Header}: $id\r\n\r\n" +
+          s"GET $path HTTP/1.1\r\nHost: $Loopback:$port\r\nConnection: close\r\n\r\n")
+          .getBytes("US-ASCII")
+      )
+      socket.getOutputStream.flush()
+      answered = new String(socket.getInputStream.readAllBytes(), "US-ASCII")
+    }
+    answered
+  }
+
+  /** Whether a response written out raw carries the request id `id`. */
+  private def carriesId(raw: String, id: String): Boolean =
+    raw.split("\r\n").exists(_.equalsIgnoreCase(s"${RequestId.Header}: $id"))
 
   private def ids(id: String): Seq[(String, String)] = Seq(RequestId.Header -> id)
 
@@ -513,13 +563,12 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
     def await(id: String): Map[String, String] = fieldsOf(raw(id))
 
-    /** That no line carries `id`, given the time a line that was coming would take to arrive. */
-    def absent(id: String): Unit = {
-      Thread.sleep(300)
-      synchronized {
-        val stray = seen.filter(line => fieldsOf(line).get("request_id").contains(id))
-        assertEquals(stray, Vector.empty)
-      }
+    /** That no line carries `id`. Asked once the request has been `followedUp`, which is what makes
+      * a line that was coming certain to have arrived.
+      */
+    def absent(id: String): Unit = synchronized {
+      val stray = seen.filter(line => fieldsOf(line).get("request_id").contains(id))
+      assertEquals(stray, Vector.empty)
     }
   }
 

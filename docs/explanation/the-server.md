@@ -118,7 +118,26 @@ exchange complete:
 method=GET path=/posts/42 route=/posts/:id status=200 bytes=1834 duration_ms=12.031 request_id=3fa85f64-5717-4562-b3fc-2c963f66afa6
 ```
 
-The fields are `key=value` pairs (logfmt), which log tools read without a pattern of their own.
+The line is the log record's message, and its fields are `key=value` pairs (logfmt), which log
+tools read without a pattern of their own. What gets printed around the message is up to the
+logging backend. `java.util.logging`'s default format spreads every record over two lines, the
+date and the source on the first and the level ahead of the message on the second, so a log tool
+reading the access log needs a format that keeps each record on one line. One system property
+on the application's JVM sets it for the whole process, quoted here for a shell:
+
+```
+'-Djava.util.logging.SimpleFormatter.format=%1$tFT%1$tT.%1$tL %4$s %3$s %5$s%6$s%n'
+```
+
+and every record then reads
+
+```
+2026-12-01T19:04:57.925 INFO io.eezo.http.access method=GET path=/posts/42 route=/posts/:id status=200 bytes=1834 duration_ms=12.031 request_id=3fa85f64-5717-4562-b3fc-2c963f66afa6
+```
+
+with a stack trace, when there is one, on the lines after. Logback's `%msg%n` pattern prints the
+message alone.
+
 `route` is the pattern that answered, so lines group by route however many paths it serves; a
 request no route matched has none. The path goes without its query, because the query is where
 tokens and personal data most often ride. It's Jetty's canonical path rather than the request's
@@ -129,13 +148,13 @@ can't forge a line.
 
 The numbers are Jetty's account of what went out, not eezo's plan for it. `status` is the status
 sent. `bytes` is the body bytes handed to the connection, so a `HEAD` response, or a `204` or
-`304`, counts none. `duration_ms` runs from the request's arrival to the moment the server's write
-completed: a large page to a slow client shows in it, because the server waits for the connection
-to take the bytes, but the server can't see when the client finished reading. A write that failed,
-a client gone mid response for one, adds `failure=` and the reason's class name, and has no
-`bytes`: Jetty counts the body before it writes any of it, so the count on offer would claim the
-whole page reached a client that left partway, and how much did isn't known. Every number is in
-ASCII digits whatever the JVM's locale.
+`304`, counts none. `duration_ms` runs from the arrival of the request's first bytes to the
+moment the server's write completed: a large page to a slow client shows in it, because the
+server waits for the connection to take the bytes, but the server can't see when the client
+finished reading. A write that failed, a client gone mid response for one, adds `failure=` and
+the reason's class name, and has no `bytes`: Jetty counts the body before it writes any of it, so
+the count on offer would claim the whole page reached a client that left partway, and how much
+did isn't known. Every number is in ASCII digits whatever the JVM's locale.
 
 A WebSocket upgrade gets a line once its handshake response is sent: a `101` with `bytes=0` when
 it was accepted, the refusal otherwise, and `failure=` for a handshake the client abandoned before

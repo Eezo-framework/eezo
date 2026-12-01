@@ -327,21 +327,17 @@ private[eezo] object HttpServer {
     */
   private def creator(routes: RouteTable, config: HttpConfig): WebSocketCreator =
     (request: ServerUpgradeRequest, response: ServerUpgradeResponse, callback: Callback) => {
-      val started = System.nanoTime()
-      val path    = JettyRequest.getPathInContext(request)
-      val id      = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
+      val path = JettyRequest.getPathInContext(request)
+      val id   = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
       request.setAttribute(RequestIdAttribute, id)
-      val method = request.getMethod
 
       // The handshake's line is written when Jetty reports its response sent: the `101` it writes
       // itself once this creator returns a listener, or the refusal below. A client that drops the
       // connection before either is out shows as a failure, not as an upgrade that happened. The
       // socket that follows runs on long after and leaves no line of its own.
-      var route: Option[String] = None
-      if (logsAccess(method, path, config))
-        AccessLog.onCompletion(request, response, started)((status, bytes) =>
-          AccessLog.Entry(method, path, route, status, bytes, id)
-        )
+      val noted = AccessLog.Noted(request.getMethod)
+      if (logsAccess(noted.method, path, config))
+        AccessLog.onCompletion(request, response, path, id, noted)
 
       // The handshake is answered under its own id, the way an HTTP request is, so a guard that
       // logs while refusing an upgrade names it. The socket that follows runs on threads of its
@@ -370,7 +366,7 @@ private[eezo] object HttpServer {
             .listenerFor(path, config)
             .orElse {
               routes.dispatchWs(path).map { (matched, params) =>
-                route = Some(matched.pattern.render)
+                noted.route = Some(matched.pattern.render)
                 // The table names the current user on the upgrade after the session has been read
                 // and before the endpoint is built, which is the only order that works: the naming
                 // reads `request.session`, so running it first would make every upgrade anonymous
@@ -435,9 +431,8 @@ private[eezo] object HttpServer {
         response: JettyResponse,
         callback: Callback
     ): Boolean = {
-      val started = System.nanoTime()
-      val path    = JettyRequest.getPathInContext(request)
-      val id      = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
+      val path = JettyRequest.getPathInContext(request)
+      val id   = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
       request.setAttribute(RequestIdAttribute, id)
 
       // What the access log line says beyond what Jetty reports, settled while the request is
@@ -445,12 +440,9 @@ private[eezo] object HttpServer {
       // form's override applied, so the line's method and route agree; a request refused before it
       // was read keeps the one it arrived with. The route is noted as soon as one matches rather
       // than read off the result, so a handler that throws still logs its route.
-      var method                = request.getMethod
-      var route: Option[String] = None
-      if (logsAccess(method, path, config))
-        AccessLog.onCompletion(request, response, started)((status, bytes) =>
-          AccessLog.Entry(method, path, route, status, bytes, id)
-        )
+      val noted = AccessLog.Noted(request.getMethod)
+      if (logsAccess(noted.method, path, config))
+        AccessLog.onCompletion(request, response, path, id, noted)
 
       // Everything from here to the write runs under the request's id, so a line the handler, a
       // guard or the boundary logs on the way names the request it was written for.
@@ -458,13 +450,13 @@ private[eezo] object HttpServer {
         val parsed =
           try Right(readRequest(request, path, config.maxBodySize))
           catch { case failure: Throwable => Left(answer(failure, path, config)) }
-        parsed.foreach(incoming => method = incoming.method.toString)
+        parsed.foreach(incoming => noted.method = incoming.method.toString)
 
         val reply = parsed match {
           case Left(refused)   => framed(refused)(Layout.plainly)
           case Right(incoming) =>
             val result =
-              try respond(incoming, path, matched => route = Some(matched.pattern.render))
+              try respond(incoming, path, matched => noted.route = Some(matched.pattern.render))
               catch { case failure: Throwable => answer(failure, path, config) }
             // A layout that throws is the application's mistake and is answered as one, and its
             // error page is framed plainly, so that the frame cannot fail a second time.
