@@ -42,5 +42,5 @@ The loggers to tune in `logback.xml`:
 <logger name="com.zaxxer.hikari" level="WARN"/>
 ```
 
-`io.eezo.http.access` is the access log, one line per request, and `OFF` drops it while keeping
-the rest of eezo's lines.
+`io.eezo.http.access` is the access log, one line per request. `OFF` drops it and keeps the rest
+of eezo's lines.

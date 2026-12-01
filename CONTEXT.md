@@ -346,15 +346,14 @@ _Avoid_: handler, catch, error handler, middleware
 ### Observability
 
 **Request id**:
-The name a request is answered under: the one the caller sent in `X-Request-Id` when it is safe
-to keep, a fresh one otherwise. The response hands it back, the access log line names it, and so
-can any line written on the request's thread while it is answered, so one request's lines can be
-found among everyone's.
+The id a request is answered under: the caller's `X-Request-Id` if it's safe to keep, a fresh one
+otherwise. The response sends it back, and the access log and any line logged on the request's
+thread name it, so one request's lines can be picked out from everyone's.
 _Avoid_: correlation id, trace id, transaction id
 
 **Access log**:
-One line per answered request, written once its response is out: method, path, the route that
-answered, status, size, duration and request id. The health check and the dev server leave none.
+One line per answered request, written once the response is out: method, path, matched route,
+status, size, duration and request id. The health check and the dev server are logged too.
 _Avoid_: request log, audit log, HTTP log
 
 ### Outbound client

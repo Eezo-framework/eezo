@@ -250,10 +250,9 @@ object ServerFixtures {
     * Only what Jetty warns about reaches the test output. Production logging is untouched, since
     * this runs in the test JVM alone.
     *
-    * The access log writes a line for every request every suite sends, so its lines are kept out of
-    * the output too. They are cut off from the console rather than turned down, because a suite
-    * that reads them adds a handler of its own to the logger, and a level would silence that
-    * handler as well.
+    * The access log's lines are kept out of the output too. They are detached from the console
+    * instead of turned down, because suites that read them add their own handler to the logger, and
+    * a level would silence that handler as well.
     */
   def quietServer(): Unit = {
     jetty.setLevel(Level.WARNING)

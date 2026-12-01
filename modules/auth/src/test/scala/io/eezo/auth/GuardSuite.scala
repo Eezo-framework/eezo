@@ -1305,15 +1305,14 @@ class GuardSuite extends munit.FunSuite {
 
 object GuardSuite {
 
-  /** The access log's logger, held: `LogManager` keeps a logger only weakly, and a setting made on
-    * one nobody holds is gone with the next collection.
+  /** Held in a field because `LogManager` keeps loggers only weakly: a setting on a logger nobody
+    * holds is lost at the next garbage collection.
     */
   private val access: java.util.logging.Logger =
     java.util.logging.Logger.getLogger("io.eezo.http.access")
 
-  /** The access log writes a line for every request the suite's servers answer, so its lines are
-    * kept out of the test output, as `http`'s `ServerFixtures` keeps them. Production logging is
-    * untouched, since this runs in the test JVM alone.
+  /** Keeps the access log's line per request out of the test output, as `http`'s `ServerFixtures`
+    * does. Only the test JVM is affected.
     */
   def quietAccessLog(): Unit = access.setUseParentHandlers(false)
 

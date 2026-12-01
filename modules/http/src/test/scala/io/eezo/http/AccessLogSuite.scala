@@ -21,12 +21,12 @@ import org.eclipse.jetty.websocket.client.ClientUpgradeRequest
 import org.eclipse.jetty.websocket.client.JettyUpgradeListener
 import org.eclipse.jetty.websocket.client.WebSocketClient
 
-/** The request id every response carries and the access log line every answered request leaves,
-  * driven through a booted server, because both are written where every response passes.
+/** The request id on every response and the access log line for every answered request, tested
+  * through a booted server, since both are written where every response passes.
   *
-  * Suites share the JVM and run side by side, and every server in it logs to the same logger, so a
-  * test never takes "the next line": it names its request with an id of its own and waits for the
-  * line that carries that id.
+  * Suites run side by side in one JVM and all their servers log to the same logger, so a test never
+  * takes "the next line". It gives its request an id of its own and waits for the line with that
+  * id.
   */
 class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
@@ -274,26 +274,51 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     finally AccessLogSuite.server.removeHandler(handler)
   }
 
-  test("the health check carries an id but leaves no line") {
+  test("the health check carries an id and is logged like any other request") {
     logging { log =>
       serving(RouteTable.empty) { (_, port) =>
-        val answered = followedUp(port, HttpServer.HealthPath, "probe")
-        assert(answered.startsWith("HTTP/1.1 200 "), clue(answered))
-        assert(carriesId(answered, "probe"), clue(answered))
-        log.absent("probe")
+        val response = send(port, "GET", HttpServer.HealthPath, None, ids("probe"))
+        assertEquals(response.statusCode(), 200)
+        assertEquals(header(response), Some("probe"))
+        val line = log.await("probe")
+        assertEquals(line("path"), HttpServer.HealthPath)
+        assertEquals(line("status"), "200")
+        assertEquals(line("bytes"), "2")
       }
     }
   }
 
-  test("the dev server carries an id but leaves no line") {
+  test("the dev server carries an id and is logged like the production one") {
     logging { log =>
       serving(echo, dev = true) { (_, port) =>
-        val answered = followedUp(port, "/posts/1", "developing")
-        assert(answered.startsWith("HTTP/1.1 200 "), clue(answered))
-        assert(carriesId(answered, "developing"), clue(answered))
-        log.absent("developing")
+        val response = send(port, "GET", "/posts/1", None, ids("developing"))
+        assertEquals(response.statusCode(), 200)
+        assertEquals(header(response), Some("developing"))
+        val line = log.await("developing")
+        assertEquals(line("route"), "/posts/:id")
+        assertEquals(line("status"), "200")
       }
     }
+  }
+
+  test("the logger's level turns the log off and back on, and the id goes back either way") {
+    val before = AccessLogSuite.logger.getLevel
+    // Off before the server boots, so a level read once at boot would never turn back on.
+    AccessLogSuite.logger.setLevel(Level.OFF)
+    try
+      logging { log =>
+        serving(echo) { (_, port) =>
+          val answered = followedUp(port, "/posts/1", "silenced")
+          assert(answered.startsWith("HTTP/1.1 200 "), clue(answered))
+          assert(carriesId(answered, "silenced"), clue(answered))
+          log.absent("silenced")
+
+          AccessLogSuite.logger.setLevel(before)
+          send(port, "GET", "/posts/1", None, ids("restored"))
+          assertEquals(log.await("restored")("status"), "200")
+        }
+      }
+    finally AccessLogSuite.logger.setLevel(before)
   }
 
   test("the duration runs from the request's arrival, so headers that come in slowly count") {
@@ -322,16 +347,16 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
   private val sockets: RouteTable =
     RouteTable(Seq(Route.Ws(PathPattern.parse("/rooms/:room"), _ => new WsListener {})))
 
-  /** A client socket that only shakes hands. The refused handshake and the close right after an
-    * accepted one both reach it as errors, which are the test's to expect, and Jetty logs a warning
-    * for any a listener does not take.
+  /** A client socket that only shakes hands. A refused handshake and the close after an accepted
+    * one both arrive as errors, which the tests expect; without this override Jetty logs a warning
+    * for each.
     */
   private class Handshaking extends Session.Listener.AbstractAutoDemanding {
     override def onWebSocketError(cause: Throwable): Unit = ()
   }
 
-  /** Opens a socket at `path` under the request id `id`, runs `whileOpen` before closing it again,
-    * and gives back the status the handshake was answered with and the id it carried.
+  /** Opens a socket at `path` with request id `id`, runs `whileOpen`, closes it, and returns the
+    * handshake's status and the id it came back with.
     */
   private def handshake(port: Int, path: String, id: String)(
       whileOpen: => Unit = ()
@@ -395,9 +420,9 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     )
     logging { log =>
       serving(slow) { (_, port) =>
-        // The endpoint is released only once the connection is reset, so the server's write of
-        // the 101 meets a connection that is gone; and released whatever happens, so a failure
-        // here never leaves the server's thread waiting through the drain.
+        // The endpoint is released only after the connection is reset, so the server writes its
+        // 101 to a dead connection. It is released in a `finally`, so a failing test never leaves
+        // the server's thread stuck through the drain.
         try
           resetting(port) { socket =>
             socket.getOutputStream.write(
@@ -485,12 +510,11 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
   // Helpers.
 
-  /** A raw connection to the suite's server for `talk`, then closed.
+  /** A raw connection to the suite's server for `talk`, closed afterwards.
     *
-    * Reads give up after ten seconds, so a server that never answers fails the test rather than
-    * holding the run, and the close happens in a `finally`, so a test that fails partway leaves no
-    * connection behind. With `reset`, the close is a reset, so the server's next write to the
-    * connection fails at once.
+    * Reads time out after ten seconds, so a server that never answers fails the test instead of
+    * hanging the run, and the close is in a `finally`. With `reset`, the close resets the
+    * connection, so the server's next write to it fails at once.
     */
   private def connected(port: Int, reset: Boolean = false)(talk: Socket => Unit): Unit = {
     val socket = new Socket()
@@ -506,13 +530,12 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
   /** A raw connection for `talk`, then reset, for a write the client abandons. */
   private def resetting(port: Int)(talk: Socket => Unit): Unit = connected(port, reset = true)(talk)
 
-  /** Sends `GET path` under the request id `id`, then a second request on the same connection, and
-    * gives back both responses as the server wrote them.
+  /** Sends `GET path` with request id `id`, then a second request on the same connection, and
+    * returns both responses as the server wrote them.
     *
-    * Jetty answers a connection's requests one at a time, and runs a request's completion
-    * listeners, where its access log line is written, before it starts on the next. So once the
-    * second response has been read, the first request's line has been written if it was ever going
-    * to be, and a test can say there is none without waiting on a clock.
+    * Jetty answers a connection's requests in turn and runs a request's completion listeners, where
+    * its line is written, before starting the next. So once the second response is read, the first
+    * request's line is written if it ever will be, and a test can check for none without a timer.
     */
   private def followedUp(port: Int, path: String, id: String): String = {
     var answered = ""
@@ -528,7 +551,7 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     answered
   }
 
-  /** Whether a response written out raw carries the request id `id`. */
+  /** Whether a raw response carries the request id `id`. */
   private def carriesId(raw: String, id: String): Boolean =
     raw.split("\r\n").exists(_.equalsIgnoreCase(s"${RequestId.Header}: $id"))
 
@@ -550,8 +573,8 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
     def add(line: String): Unit = synchronized { seen :+= line; notifyAll() }
 
-    /** The raw line carrying `id`, waited for: the line is written once the response is out, which
-      * can be after the client has read it.
+    /** The raw line carrying `id`, waited for, since it can be written after the client has read
+      * the response.
       */
     def raw(id: String): String = synchronized {
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -563,9 +586,7 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
     def await(id: String): Map[String, String] = fieldsOf(raw(id))
 
-    /** That no line carries `id`. Asked once the request has been `followedUp`, which is what makes
-      * a line that was coming certain to have arrived.
-      */
+    /** That no line carries `id`. Only sound once the request has been [[followedUp]]. */
     def absent(id: String): Unit = synchronized {
       val stray = seen.filter(line => fieldsOf(line).get("request_id").contains(id))
       assertEquals(stray, Vector.empty)
@@ -588,8 +609,8 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
 
 object AccessLogSuite {
 
-  /** Held, like the fixtures' Jetty logger: `LogManager` keeps a logger only weakly, and a handler
-    * added to one nobody holds is gone with the next collection.
+  /** Held in a field because `LogManager` keeps loggers only weakly: a handler added to a logger
+    * nobody holds disappears at the next garbage collection.
     */
   private val logger: Logger = Logger.getLogger("io.eezo.http.access")
 
