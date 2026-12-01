@@ -360,14 +360,14 @@ private[eezo] object HttpServer {
           Reload
             .listenerFor(path, config)
             .orElse {
-              routes.dispatchWs(path).map { (matched, params) =>
-                noted.route = Some(matched.pattern.render)
+              routes.dispatchWs(path).map { (route, params) =>
+                noted.route = Some(route.pattern.render)
                 // The table names the current user on the upgrade after the session has been read
                 // and before the endpoint is built, which is the only order that works: the naming
                 // reads `request.session`, so running it first would make every upgrade anonymous
                 // with nothing to say so, and running it after the endpoint would be too late for
                 // the endpoint to read.
-                matched.endpoint(
+                route.endpoint(
                   routes.identify(
                     readHandshake(
                       requestOf(request, Method.GET, path, Array.emptyByteArray, params),

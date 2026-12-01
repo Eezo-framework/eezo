@@ -90,16 +90,16 @@ lines that have to go together.
 
 ### The request id
 
-Every request gets an id. eezo keeps the caller's `X-Request-Id` if it's 1 to 128 letters,
+Every request gets an id. eezo keeps the caller's `X-Request-Id` if it's 1 to 128 ASCII letters,
 digits, dots, underscores, colons or hyphens, so an id from a load balancer carries through.
-Anything else could forge a log line, so it's replaced, and a request without one gets a random
-UUID.
+Anything else is replaced, since it could forge a log line or bloat it, and a request without one
+gets a random UUID.
 
-Every response sends the id back in `X-Request-Id`, exactly once, error pages included: those are
-what people quote when they report a problem. A handler can't override it, because the request's
-log lines already name eezo's id. Jetty's own error page, for a response that can't be sent as
-written, carries it too. A server fault's log line ends in the same `request_id=`, so an id quoted
-from an error page finds the stack trace.
+Every response eezo writes sends the id back in `X-Request-Id`, exactly once, error pages
+included: those are what people quote when they report a problem. A handler can't override it,
+because the request's log lines already name eezo's id. Jetty's own error page, for a response
+that can't be sent as written, carries it too. A server fault's log line ends in the same
+`request_id=`, so an id quoted from an error page finds the stack trace.
 
 `RequestId.current` gives the id to any code on the request's thread, a query several calls
 below a handler included, without passing it down. It lives in a `ScopedValue`, so other threads,
@@ -124,10 +124,11 @@ in front (quoted for a shell):
 
 With Logback, `%msg%n` prints the message alone.
 
-`route` is the pattern that matched, so lines group by route; an unmatched request has none. The
-path is Jetty's canonical form without the query string, where tokens and personal data usually
-ride: `/posts/%34%32` logs as `/posts/42`, and `%20` stays escaped. A value with a space, quote or
-line break is quoted, so a caller can't forge a line.
+`route` is the pattern that matched, so lines group by route. A request no route answered has
+none: a 404, the health check, or a request refused before routing. The path is Jetty's canonical
+form without the query string, where tokens and personal data usually ride: `/posts/%34%32` logs
+as `/posts/42`, and `%20` stays escaped. A value with a space, quote or line break is quoted, so a
+caller can't forge a line.
 
 The numbers are what Jetty actually sent. `bytes` is the body bytes, so `HEAD`, `204` and `304`
 count none. `duration_ms` runs from the request's first byte to the end of the server's write,
@@ -139,8 +140,9 @@ A WebSocket upgrade is logged when its handshake response goes out: `101` with `
 refusal, or `failure=` if the client gave up first. The open socket leaves no line.
 
 Every request eezo answers is logged, `GET /eezo/health` and the dev server's included, so a
-platform's health checks show up in the log, every 15 seconds per machine on Fly. Requests Jetty
-rejects before eezo sees them, like a path with a raw control character, leave no line.
+platform's health checks show up in the log, every 15 seconds per machine on Fly. A request Jetty
+rejects before eezo sees it, like a path with a control character, gets Jetty's 400 with no id
+and leaves no line.
 
 To turn the log off, set `io.eezo.http.access.level = OFF` in the logging configuration.
 

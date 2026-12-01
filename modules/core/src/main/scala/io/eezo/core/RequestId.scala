@@ -32,10 +32,10 @@ object RequestId {
     */
   private[eezo] def of(arrived: Option[String]): String = arrived.filter(isSafe).getOrElse(fresh())
 
-  /** Whether an incoming id can be kept as it is: 1 to 128 letters, digits, `.`, `_`, `:` or `-`.
-    * The id goes into every log line for the request and into a response header, so anything that
-    * could break a line, forge a field or bloat the log is replaced. Every common shape passes: a
-    * UUID, a hex string, a Heroku or AWS request id.
+  /** Whether an incoming id can be kept as it is: 1 to 128 ASCII letters, digits, `.`, `_`, `:` or
+    * `-`. The id goes into every log line for the request and into a response header, so anything
+    * that could break a line, forge a field or bloat the log is replaced. Every common shape
+    * passes: a UUID, a hex string, a Heroku or AWS request id.
     */
   private[eezo] def isSafe(id: String): Boolean =
     id.length >= 1 && id.length <= 128 && id.forall(isSafeChar)

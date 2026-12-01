@@ -17,33 +17,8 @@ import org.eclipse.jetty.server.Response as JettyResponse
   * method=GET path=/posts/42 route=/posts/:id status=200 bytes=1834 duration_ms=12.031 request_id=3fa85f64-5717-4562-b3fc-2c963f66afa6
   * ```
   *
-  * The logging backend decides what is printed around the message. `java.util.logging`'s default
-  * format splits every record over two lines; `docs/explanation/the-server.md` shows a format that
-  * keeps it on one.
-  *
-  * `route` is the pattern that matched, so lines group by route however many paths it serves. A
-  * request no route matched (a 404) has none. The path is Jetty's canonical form without the query
-  * string, where credentials and personal data usually ride: escaped letters and digits are decoded
-  * (`/posts/%34%32` is `/posts/42`), and escapes for characters a path can't hold bare, like `%20`,
-  * stay.
-  *
-  * The line is written when Jetty reports the exchange complete, so the numbers describe what
-  * actually went out. `status` is the status sent. `bytes` is the body bytes handed to the
-  * connection, so a `HEAD` response counts none. A failed write gets `failure=` with the
-  * exception's class name and no `bytes`, because Jetty counts the body before writing it and that
-  * count would claim the whole body reached a client that left partway. The duration runs from the
-  * request's first byte arriving to the server finishing its write. A large page to a slow client
-  * takes longer, since the server waits for the connection to take the bytes; when the client
-  * finished reading is invisible to the server.
-  *
-  * A WebSocket upgrade gets a line when its handshake response goes out: `101` with `bytes=0` if
-  * accepted, the refusal otherwise, and `failure=` if the client gave up first. The open socket
-  * leaves no line. Every request eezo answers is logged, the health check and the dev server's
-  * included.
-  *
   * To turn the log off, set the logger's level, `io.eezo.http.access.level = OFF` in the logging
-  * configuration. Numbers are always ASCII digits whatever the JVM's locale, because programs read
-  * the line.
+  * configuration.
   */
 private[http] object AccessLog {
 

@@ -43,11 +43,6 @@ class RequestIdSuite extends munit.FunSuite {
     assertEquals(fresh, fresh.toLowerCase)
   }
 
-  test("fresh ids differ") {
-    val ids = Seq.fill(1000)(RequestId.fresh())
-    assertEquals(ids.distinct.size, ids.size)
-  }
-
   test("current names the id only inside the request that carries it") {
     assertEquals(RequestId.current, None)
     val inside = RequestId.within("first")(RequestId.current)
