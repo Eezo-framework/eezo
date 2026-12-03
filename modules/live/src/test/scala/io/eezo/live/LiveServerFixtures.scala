@@ -21,6 +21,8 @@ import org.eclipse.jetty.websocket.client.{ClientUpgradeRequest, WebSocketClient
   */
 trait LiveServerFixtures { self: munit.FunSuite =>
 
+  ServerFixtures.quietAccessLog()
+
   /** The plainest component there is, for suites where the component is not the point. */
   protected final class Counter extends Component[Int] {
     def init(ctx: Init[Int]): Int         = 0

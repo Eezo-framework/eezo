@@ -35,6 +35,8 @@ class GuardSuite extends munit.FunSuite {
   import GuardSuite.*
   import SignInFixtures.*
 
+  ServerFixtures.quietAccessLog()
+
   case class User(id: Id[User], email: String, password: Password)
 
   private val ann  = User(Id.gen(), "ann@example.com", cheap)

@@ -14,6 +14,8 @@ import io.eezo.http.*
   */
 class DriftGateSuite extends munit.FunSuite {
 
+  ServerFixtures.quietAccessLog()
+
   private val drift = List(Change.DropColumn("posts", "body"))
 
   private def markup(token: Csrf.Token): String =
