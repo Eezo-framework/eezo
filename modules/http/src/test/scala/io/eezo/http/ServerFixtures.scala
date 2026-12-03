@@ -248,14 +248,19 @@ object ServerFixtures {
   /** Jetty announces every start and stop at `INFO` through `java.util.logging`, the backend the
     * build binds SLF4J to, and a suite starts a server per test: the lines would bury the summary.
     * Only what Jetty warns about reaches the test output. Production logging is untouched, since
-    * this runs in the test JVM alone.
-    *
-    * The access log's lines are kept out of the output too. They are detached from the console
-    * instead of turned down, because suites that read them add their own handler to the logger, and
-    * a level would silence that handler as well.
+    * this runs in the test JVM alone. The access log's lines are kept out too, by
+    * [[quietAccessLog]].
     */
   def quietServer(): Unit = {
     jetty.setLevel(Level.WARNING)
-    access.setUseParentHandlers(false)
+    quietAccessLog()
   }
+
+  /** Keeps the access log's line per request out of the test output. The one copy: `live`, `auth`
+    * and the umbrella reach it through their `test->test` dependency on `http`.
+    *
+    * The lines are detached from the console instead of turned down, because suites that read them
+    * add their own handler to the logger, and a level would silence that handler as well.
+    */
+  def quietAccessLog(): Unit = access.setUseParentHandlers(false)
 }

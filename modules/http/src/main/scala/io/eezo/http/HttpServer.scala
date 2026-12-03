@@ -328,16 +328,18 @@ private[eezo] object HttpServer {
     (request: ServerUpgradeRequest, response: ServerUpgradeResponse, callback: Callback) => {
       val path = JettyRequest.getPathInContext(request)
       val id   = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
-      request.setAttribute(RequestIdAttribute, id)
 
       // The handshake's line is written once its response is sent: the `101` Jetty writes after
       // this returns a listener, or the refusal below. A client that disconnects before either
       // goes out is logged as a failure. The socket itself leaves no line.
-      val noted = AccessLog.Noted(request.getMethod)
-      if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, id, noted)
+      val noted = AccessLog.Noted(id, request.getMethod)
+      request.setAttribute(NotedAttribute, noted)
+      if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, noted)
 
-      // Like an HTTP request, the handshake runs under its id, so a guard that logs while refusing
-      // it names the id. The socket runs on its own threads and has no id.
+      // Like an HTTP request, the handshake runs under its id: a guard or an endpoint can read it
+      // with `RequestId.current`, and the error line of a refusal that is a 5xx names it. A line
+      // they log themselves names it only if they put it there. The socket runs on its own threads
+      // and has no id.
       RequestId.within(id) {
         // The reload endpoint is asked first, before the user's table, so no route can shadow it,
         // no mount rewrites it, and it never appears in the boot listing. `Reload` owns the dev
@@ -346,7 +348,12 @@ private[eezo] object HttpServer {
         // page.
         def refuse(failure: Throwable): Null = {
           val refusal = answer(failure, path, config)
-          write(response, refusal.copy(body = refusal.body.mapHtml(Layout.plainly)), id, callback)
+          write(
+            response,
+            refusal.copy(body = refusal.body.mapHtml(Layout.plainly)),
+            noted,
+            callback
+          )
           null
         }
 
@@ -428,17 +435,18 @@ private[eezo] object HttpServer {
     ): Boolean = {
       val path = JettyRequest.getPathInContext(request)
       val id   = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
-      request.setAttribute(RequestIdAttribute, id)
 
       // What the access log line adds to Jetty's account, filled in as the request is answered. The
       // method is the one the route matched with, after any form override, so method and route
       // agree; a request refused before it was read keeps its original method. The route is noted
       // the moment it matches, so a handler that throws still logs it.
-      val noted = AccessLog.Noted(request.getMethod)
-      if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, id, noted)
+      val noted = AccessLog.Noted(id, request.getMethod)
+      request.setAttribute(NotedAttribute, noted)
+      if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, noted)
 
-      // Everything up to the write runs under the request's id, so any line the handler, a guard or
-      // the boundary logs names the request.
+      // Everything up to the write runs under the request's id: the handler and a guard can read it
+      // with `RequestId.current`, and the boundary's error line for a 5xx names it. A line they log
+      // themselves names it only if they put it there.
       RequestId.within(id) {
         val parsed =
           try Right(readRequest(request, path, config.maxBodySize))
@@ -467,7 +475,7 @@ private[eezo] object HttpServer {
         // the frame's body: `Boundary` stays the failure boundary and does not grow a response
         // filter. A refused upgrade is answered in `creator` and is not a page, so it skips both
         // and keeps eezo's own document.
-        write(response, Reload.inject(reply, config), id, callback)
+        write(response, Reload.inject(reply, config), noted, callback)
       }
       true
     }
@@ -555,11 +563,13 @@ private[eezo] object HttpServer {
     * are what people quote when reporting a problem. A [[RequestId.Header]] the handler set is
     * dropped: the request's log lines already name the server's id, and a different one on the
     * response would point at lines that don't exist.
+    *
+    * The write goes through `noted`, so the access log line knows whether the response went out.
     */
   private def write(
       response: JettyResponse,
       value: Response,
-      id: String,
+      noted: AccessLog.Noted,
       callback: Callback
   ): Unit = {
     response.setStatus(value.status)
@@ -570,7 +580,7 @@ private[eezo] object HttpServer {
     }
     val headers =
       typed.filterNot((name, _) => name.equalsIgnoreCase(RequestId.Header)) :+
-        (RequestId.Header -> id)
+        (RequestId.Header -> noted.id)
     headers.foreach { case (name, headerValue) =>
       response.getHeaders.add(name, Response.renderUrl(headerValue))
     }
@@ -581,34 +591,35 @@ private[eezo] object HttpServer {
       case Body.Json(text) => text.getBytes(StandardCharsets.UTF_8)
       case Body.Empty      => Array.emptyByteArray
     }
-    response.write(true, ByteBuffer.wrap(bytes), callback)
+    response.write(true, ByteBuffer.wrap(bytes), noted.writing(callback))
   }
 
-  /** The Jetty request attribute holding the request id, for [[KeepingRequestId]], which can't be
-    * handed it any other way.
+  /** The Jetty request attribute holding the request's [[AccessLog.Noted]], for
+    * [[KeepingRequestId]], which can't be handed it any other way.
     */
-  private val RequestIdAttribute: String = "io.eezo.requestId"
+  private val NotedAttribute: String = "io.eezo.noted"
 
-  /** Jetty's own error page, plus the request id.
+  /** Jetty's own error page, plus the request id, and noted for the access log.
     *
     * When eezo's response can't be sent as written, say a handler's `Content-Length` doesn't match
     * its body, Jetty sends its own page and clears eezo's headers. The access log line still names
     * the request's id, so this puts the id back on the page; otherwise that 500 would be the one
-    * response whose id can't be looked up. The page is otherwise Jetty's default. A request Jetty
-    * refuses before eezo sees it never had an id and gets none.
+    * response whose id can't be looked up. The page is written through `noted`, so the line gives
+    * the page's size rather than that of the response it replaced. The page is otherwise Jetty's
+    * default. A request Jetty refuses before eezo sees it never had an id and gets none.
     */
   private final class KeepingRequestId extends ErrorHandler {
     override def handle(
         request: JettyRequest,
         response: JettyResponse,
         callback: Callback
-    ): Boolean = {
-      request.getAttribute(RequestIdAttribute) match {
-        case id: String => response.getHeaders.put(RequestId.Header, id)
-        case _          => ()
+    ): Boolean =
+      request.getAttribute(NotedAttribute) match {
+        case noted: AccessLog.Noted =>
+          response.getHeaders.put(RequestId.Header, noted.id)
+          noted.replacing(request, response, callback)(super.handle(request, _, _))
+        case _ => super.handle(request, response, callback)
       }
-      super.handle(request, response, callback)
-    }
   }
 
   /** The query string, decoded. Jetty refuses one that is not valid percent encoded UTF-8, such as

@@ -26,7 +26,7 @@ import io.eezo.http.{Handler, HttpServer, Method, PathPattern, Response, Route, 
   */
 class EezoAppSuite extends munit.FunSuite {
 
-  io.eezo.live.LiveServerFixtures.quietAccessLog()
+  io.eezo.http.ServerFixtures.quietAccessLog()
 
   private val client = HttpClient.newHttpClient()
 

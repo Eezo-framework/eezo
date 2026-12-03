@@ -347,8 +347,8 @@ _Avoid_: handler, catch, error handler, middleware
 
 **Request id**:
 The id a request is answered under: the caller's `X-Request-Id` if it's safe to keep, a fresh one
-otherwise. The response sends it back, and the access log and any line logged on the request's
-thread name it, so one request's lines can be picked out from everyone's.
+otherwise. The response sends it back, and the access log line and the line eezo logs for a 5xx it
+answers name it. Code on the request's thread can read it with `RequestId.current`.
 _Avoid_: correlation id, trace id, transaction id
 
 **Access log**:

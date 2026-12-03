@@ -98,12 +98,14 @@ gets a random UUID.
 Every response eezo writes sends the id back in `X-Request-Id`, exactly once, error pages
 included: those are what people quote when they report a problem. A handler can't override it,
 because the request's log lines already name eezo's id. Jetty's own error page, for a response
-that can't be sent as written, carries it too. A server fault's log line ends in the same
-`request_id=`, so an id quoted from an error page finds the stack trace.
+that can't be sent as written, carries it too. The line eezo logs for a server fault ends in the
+same `request_id=`, so an id quoted from an error page finds the stack trace. The warning Jetty logs
+for a 500 of its own doesn't name it; the access line does.
 
 `RequestId.current` gives the id to any code on the request's thread, a query several calls
-below a handler included, without passing it down. It lives in a `ScopedValue`, so other threads,
-such as a live page's, see `None`.
+below a handler included, without passing it down. It lives in a `ScopedValue`, which only the
+request's thread sees, and the forks of a `StructuredTaskScope` opened on it. Every other thread
+gets `None`, a live page's and one the request starts itself included.
 
 ### The access log
 
@@ -124,6 +126,31 @@ in front (quoted for a shell):
 
 With Logback, `%msg%n` prints the message alone.
 
+The fields keep short names. Each maps to an OpenTelemetry semantic convention, for a pipeline
+that wants the long ones:
+
+| Field | OpenTelemetry |
+|---|---|
+| `method` | `http.request.method` |
+| `path` | `url.path` |
+| `route` | `http.route` |
+| `status` | `http.response.status_code` |
+| `bytes` | `http.response.body.size` |
+| `duration_ms` | `http.server.request.duration` metric, in seconds |
+| `request_id` | `http.response.header.x-request-id`, if headers are kept |
+| `failure` | `error.type` |
+
+Three of them hold something other than their convention does, so a pipeline that only renames the
+fields carries the difference along. `method` is the method the route matched with: `PUT` for a
+form that overrides its `POST`, and a method OpenTelemetry doesn't know, such as `BREW`, as it
+came. `http.request.method` is the method on the request line, and `_OTHER` for one it doesn't
+know, with the original in `http.request.method_original`. `path` is Jetty's canonical form, which
+can differ from the path on the request line: `/posts/%34%32` logs as `/posts/42`. `failure` is the
+exception's short class name, where `error.type` asks for the full one.
+
+The field names are stable. A new field is added at the end of the line, and the order of the
+others never changes.
+
 `route` is the pattern that matched, so lines group by route. A request no route answered has
 none: a 404, the health check, or a request refused before routing. The path is Jetty's canonical
 form without the query string, where tokens and personal data usually ride: `/posts/%34%32` logs
@@ -131,10 +158,16 @@ as `/posts/42`, and `%20` stays escaped. A value with a space, quote or line bre
 caller can't forge a line.
 
 The numbers are what Jetty actually sent. `bytes` is the body bytes, so `HEAD`, `204` and `304`
-count none. `duration_ms` runs from the request's first byte to the end of the server's write,
-so a slow client reading a large page shows in it. A failed write, such as a client leaving mid
-response, gets `failure=` with the exception's class name and no `bytes`, because Jetty's count
-would claim the whole body went out. Numbers are ASCII digits in every locale.
+count none, and a response Jetty replaced with its own error page counts that page. `duration_ms`
+runs from the request's first byte to the end of the server's write, so a slow client reading a
+large page shows in it. A failed write, such as a client leaving mid response, gets `failure=`
+with the exception's class name and no `bytes`, because Jetty's count would claim the whole body
+went out. Numbers are ASCII digits in every locale.
+
+Sent means written to the connection, not read by the client. After a `413` for a large upload,
+Jetty closes the connection with the rest of the body unread. The server's system can then reset
+the connection, and a reset can discard the `413` before the client reads it. The line still says
+it was sent.
 
 A WebSocket upgrade is logged when its handshake response goes out: `101` with `bytes=0`, or the
 refusal, or `failure=` if the client gave up first. The open socket leaves no line.

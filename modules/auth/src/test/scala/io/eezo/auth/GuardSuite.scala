@@ -35,7 +35,7 @@ class GuardSuite extends munit.FunSuite {
   import GuardSuite.*
   import SignInFixtures.*
 
-  quietAccessLog()
+  ServerFixtures.quietAccessLog()
 
   case class User(id: Id[User], email: String, password: Password)
 
@@ -1304,17 +1304,6 @@ class GuardSuite extends munit.FunSuite {
 }
 
 object GuardSuite {
-
-  /** Held in a field because `LogManager` keeps loggers only weakly: a setting on a logger nobody
-    * holds is lost at the next garbage collection.
-    */
-  private val access: java.util.logging.Logger =
-    java.util.logging.Logger.getLogger("io.eezo.http.access")
-
-  /** Keeps the access log's line per request out of the test output, as `http`'s `ServerFixtures`
-    * does. Only the test JVM is affected.
-    */
-  def quietAccessLog(): Unit = access.setUseParentHandlers(false)
 
   /** `secret`, hashed at strength 4. Precomputed, so no test but `PasswordSuite` pays for a hash.
     */

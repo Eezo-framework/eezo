@@ -5,14 +5,18 @@ import java.util.UUID
 /** The id of the request this thread is answering, if any.
   *
   * The server gives every request an id when it arrives: the caller's own from [[Header]] if it is
-  * safe to keep, a fresh one otherwise. The response sends it back, the access log line names it,
-  * and any line the application logs during the request can name it too, so one request's lines can
-  * be picked out from everyone else's.
+  * safe to keep, a fresh one otherwise. The response sends it back, and the access log line and the
+  * line the server logs for a 5xx it answers name it; the warning Jetty logs for a 500 of its own
+  * doesn't. Code answering the request reads it with [[current]]; a line that code logs names the
+  * id only if the code puts it there.
   *
-  * It lives in `core` because the code that logs during a request is spread across layers that
-  * can't see each other, `http` and `db` among them. It's held in a `ScopedValue` instead of on
-  * `Request` so that a query several calls below a handler can read it without anyone passing it
-  * down. A thread the request didn't start, such as a live page's, sees none.
+  * It lives in `core` because the code that answers a request is spread across layers that can't
+  * see each other, `http` and `db` among them. It's held in a `ScopedValue` instead of on `Request`
+  * so that a query several calls below a handler can read it without anyone passing it down.
+  *
+  * Only the request's own thread sees it, and the forks of a `StructuredTaskScope` opened on that
+  * thread, which inherit its scoped values. Every other thread sees none: a live page's, and one
+  * the request starts itself.
   */
 object RequestId {
 

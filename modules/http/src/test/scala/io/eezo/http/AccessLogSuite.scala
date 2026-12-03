@@ -79,6 +79,21 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     assertEquals(AccessLog.quoted(""), "\"\"")
   }
 
+  test("DEL and the C1 control characters are escaped, NEL among them") {
+    // Built from code points, like the separators above. NEL (U+0085) is a line end to some log
+    // readers; the rest are as invisible on a terminal as the C0 controls.
+    val del   = 0x7f.toChar
+    val first = 0x80.toChar
+    val nel   = 0x85.toChar
+    val last  = 0x9f.toChar
+    val nbsp  = 0xa0.toChar
+    assertEquals(AccessLog.quoted(s"/del$del"), "\"/del\\u007f\"")
+    assertEquals(AccessLog.quoted(s"/next${nel}line"), "\"/next\\u0085line\"")
+    assertEquals(AccessLog.quoted(s"/c1$first$last"), "\"/c1\\u0080\\u009f\"")
+    // The first character past the block is printable: quoted, since it is not ASCII, but kept.
+    assertEquals(AccessLog.quoted(s"/no${nbsp}break"), s"\"/no${nbsp}break\"")
+  }
+
   // Through a booted server.
 
   private def text(content: String): Response =
@@ -201,6 +216,21 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
+  test("a form that overrides its method logs the method the route matched with") {
+    val edits = RouteTable(
+      Seq(Route.Http(Method.PUT, PathPattern.parse("/posts/:id"), _ => text("updated")))
+    )
+    logging { log =>
+      serving(edits) { (_, port) =>
+        val response = submit(port, "/posts/42", handed(), "_method=PUT", ids("overridden"))
+        assertEquals(response.statusCode(), 200)
+        val line = log.await("overridden")
+        assertEquals(line("method"), "PUT")
+        assertEquals(line("route"), "/posts/:id")
+      }
+    }
+  }
+
   test("a handler's own request id is overruled: the response carries one id, the request's") {
     logging { log =>
       serving(echo) { (_, port) =>
@@ -208,6 +238,25 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
         assertEquals(response.headers().allValues(RequestId.Header).asScala.toList, List("arrived"))
         assertEquals(log.await("arrived")("status"), "200")
       }
+    }
+  }
+
+  test("a handler's own request id is overruled whatever the case of its name") {
+    val lower = RouteTable(
+      Seq(
+        Route.Http(
+          Method.GET,
+          PathPattern.parse("/own-id"),
+          _ => text("mine").withHeader("x-request-id", "set-by-the-handler")
+        )
+      )
+    )
+    serving(lower) { (_, port) =>
+      val response = send(port, "GET", "/own-id", None, ids("arrived-lower"))
+      assertEquals(
+        response.headers().allValues(RequestId.Header).asScala.toList,
+        List("arrived-lower")
+      )
     }
   }
 
@@ -222,24 +271,208 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
-  test("a response Jetty refuses to send is replaced by Jetty's 500, which keeps the id") {
-    // A handler that names a length its body does not have: Jetty fails the write and answers
-    // with an error page of its own instead of eezo's response.
-    val lying = RouteTable(
+  test("a status that never carries a body logs no bytes, whatever the handler wrote") {
+    def bodied(status: Int): Response =
+      Response(status, Nil, Body.Bytes("dropped".getBytes("US-ASCII")))
+    val bodiless = RouteTable(
       Seq(
-        Route.Http(
-          Method.GET,
-          PathPattern.parse("/lying"),
-          _ => Response(200, Seq("Content-Length" -> "1"), Body.Bytes("abc".getBytes("US-ASCII")))
-        )
+        Route.Http(Method.GET, PathPattern.parse("/no-content"), _ => bodied(204)),
+        Route.Http(Method.GET, PathPattern.parse("/not-modified"), _ => bodied(304))
       )
     )
+    logging { log =>
+      serving(bodiless) { (_, port) =>
+        assertEquals(send(port, "GET", "/no-content", None, ids("no-content")).statusCode(), 204)
+        assertEquals(
+          send(port, "GET", "/not-modified", None, ids("not-modified")).statusCode(),
+          304
+        )
+        assertEquals(log.await("no-content")("bytes"), "0")
+        assertEquals(log.await("not-modified")("bytes"), "0")
+      }
+    }
+  }
+
+  /** A handler that names a length its body does not have: Jetty fails the write and answers with
+    * an error page of its own instead of eezo's response.
+    */
+  private def mislabelled: Response =
+    Response(200, Seq("Content-Length" -> "1"), Body.Bytes("abc".getBytes("US-ASCII")))
+
+  private val lying: RouteTable =
+    RouteTable(Seq(Route.Http(Method.GET, PathPattern.parse("/lying"), _ => mislabelled)))
+
+  test("a response Jetty refuses to send is replaced by Jetty's 500, which keeps the id") {
     logging { log =>
       serving(lying) { (_, port) =>
         val response = send(port, "GET", "/lying", None, ids("replaced"))
         assertEquals(response.statusCode(), 500)
         assertEquals(header(response), Some("replaced"))
-        assertEquals(log.await("replaced")("status"), "500")
+        val line = log.await("replaced")
+        assertEquals(line("status"), "500")
+        // The size is that of Jetty's page, which is what went out, not of eezo's response.
+        val sent = response.headers().firstValueAsLong("Content-Length").orElseThrow()
+        assert(sent > 0, clue(sent))
+        assertEquals(line.get("bytes"), Some(sent.toString))
+        assertEquals(line.get("failure"), None)
+      }
+    }
+  }
+
+  test("Jetty's 500 for a client that accepts no page it writes is empty, and logged as sent") {
+    // Jetty writes its page only in a type the request accepts. For `image/png` it writes none and
+    // sends the 500 with an empty body on its own.
+    logging { log =>
+      serving(lying) { (_, port) =>
+        val response =
+          send(port, "GET", "/lying", None, ids("empty-page") :+ ("Accept" -> "image/png"))
+        assertEquals(response.statusCode(), 500)
+        assertEquals(response.body(), "")
+        val line = log.await("empty-page")
+        assertEquals(line("status"), "500")
+        assertEquals(line.get("bytes"), Some("0"))
+        assertEquals(line.get("failure"), None)
+      }
+    }
+  }
+
+  /** A handler whose header Jetty can't fit in its header buffer: the write fails after Jetty has
+    * counted the body.
+    */
+  private val bloated: RouteTable =
+    RouteTable(
+      Seq(
+        Route.Http(
+          Method.GET,
+          PathPattern.parse("/bloated"),
+          _ => Response(200, Seq("X-Bloat" -> "x" * 20000), Body.Bytes("abc".getBytes("US-ASCII")))
+        )
+      )
+    )
+
+  test("a header too large to send is replaced by Jetty's page, and its size is the page's") {
+    logging { log =>
+      serving(bloated) { (_, port) =>
+        val response = send(port, "GET", "/bloated", None, ids("bloated-page"))
+        assertEquals(response.statusCode(), 500)
+        val line = log.await("bloated-page")
+        val sent = response.headers().firstValueAsLong("Content-Length").orElseThrow()
+        assertEquals(line.get("bytes"), Some(sent.toString))
+        assertEquals(line.get("failure"), None)
+      }
+    }
+  }
+
+  test("a header too large to send, for a client that accepts no page, logs the empty 500") {
+    logging { log =>
+      serving(bloated) { (_, port) =>
+        val response =
+          send(port, "GET", "/bloated", None, ids("bloated-empty") :+ ("Accept" -> "image/png"))
+        assertEquals(response.statusCode(), 500)
+        assertEquals(response.body(), "")
+        val line = log.await("bloated-empty")
+        assertEquals(line("status"), "500")
+        assertEquals(line.get("bytes"), Some("0"))
+        assertEquals(line.get("failure"), None)
+      }
+    }
+  }
+
+  /** The line for a `/lying` request whose client resets the connection before the handler returns,
+    * so Jetty's replacement 500 goes to a dead connection. `accept` picks the replacement: a page
+    * Jetty writes, or the empty 500 it sends on its own.
+    *
+    * The handler is released only after the reset, and in a `finally`, so a failing test never
+    * leaves the server's thread stuck through the drain.
+    */
+  private def replacedOnADeadConnection(id: String, accept: String): Map[String, String] = {
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val slow    = RouteTable(
+      Seq(
+        Route.Http(
+          Method.GET,
+          PathPattern.parse("/lying"),
+          _ => {
+            entered.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            mislabelled
+          }
+        )
+      )
+    )
+    var line = Map.empty[String, String]
+    logging { log =>
+      serving(slow) { (_, port) =>
+        try
+          resetting(port) { socket =>
+            socket.getOutputStream.write(
+              (s"GET /lying HTTP/1.1\r\nHost: $Loopback:$port\r\nAccept: $accept\r\n" +
+                s"${RequestId.Header}: $id\r\n\r\n").getBytes("US-ASCII")
+            )
+            socket.getOutputStream.flush()
+            assert(entered.await(10, TimeUnit.SECONDS), "the request never reached its handler")
+          }
+        finally release.countDown()
+        line = log.await(id)
+      }
+    }
+    line
+  }
+
+  test("Jetty's empty 500 that never reaches the client logs the failure") {
+    val line = replacedOnADeadConnection("empty-page-lost", accept = "image/png")
+    assertEquals(line("status"), "500")
+    assertEquals(line.get("bytes"), None)
+    assert(line.contains("failure"), clue(line))
+  }
+
+  test("Jetty's page that never reaches the client logs the page's failure, not its size") {
+    // eezo's write fails first, on its length; then Jetty's page meets the reset. The line names the
+    // reset, since the page is what the client was meant to get.
+    val line = replacedOnADeadConnection("page-lost", accept = "text/html")
+    assertEquals(line("status"), "500")
+    assertEquals(line.get("bytes"), None)
+    assertEquals(line.get("failure"), Some("EofException"))
+  }
+
+  private val uploads: RouteTable = RouteTable(
+    Seq(Route.Http(Method.POST, PathPattern.parse("/upload"), _ => text("stored")))
+  )
+
+  test("a body over the cap is answered 413 and logged as sent, with its size") {
+    // Jetty drains what the handler left unread once the response is out. A body far over the cap
+    // is more than it will drain, so it fails the stream after the 413 has gone out whole.
+    logging { log =>
+      serving(uploads) { (_, port) =>
+        val response =
+          send(port, "POST", "/upload", None, ids("too-large"), form = Some("a" * 2_000_000))
+        assertEquals(response.statusCode(), 413)
+        val line = log.await("too-large")
+        assertEquals(line("status"), "413")
+        assertEquals(line.get("bytes"), Some(response.body().getBytes("UTF-8").length.toString))
+        assertEquals(line.get("failure"), None)
+      }
+    }
+  }
+
+  test("a request refused before it is read logs the method it arrived with, and no route") {
+    logging { log =>
+      serving(uploads) { (_, port) =>
+        assertEquals(send(port, "BREW", "/upload", None, ids("unknown-method")).statusCode(), 501)
+        val tooLarge = Some("a" * 1_100_000)
+        assertEquals(
+          send(port, "POST", "/upload", None, ids("unread"), form = tooLarge).statusCode(),
+          413
+        )
+        val brewed = log.await("unknown-method")
+        assertEquals(brewed("method"), "BREW")
+        assertEquals(brewed("status"), "501")
+        assertEquals(brewed.get("route"), None)
+        val unread = log.await("unread")
+        assertEquals(unread("method"), "POST")
+        assertEquals(unread("status"), "413")
+        assertEquals(unread.get("route"), None)
       }
     }
   }
@@ -398,8 +631,28 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
         assertEquals(line("path"), "/rooms/lobby")
         assertEquals(line("route"), "/rooms/:room")
         assertEquals(line("status"), "101")
+        assertEquals(line("bytes"), "0")
         assertEquals(line.get("failure"), None)
       }
+    }
+  }
+
+  test("the endpoint an upgrade builds sees the id the handshake is answered under") {
+    val seen      = new AtomicReference[Option[String]](Some("never built"))
+    val recording = RouteTable(
+      Seq(
+        Route.Ws(
+          PathPattern.parse("/rooms/:room"),
+          _ => {
+            seen.set(RequestId.current)
+            new WsListener {}
+          }
+        )
+      )
+    )
+    serving(recording) { (_, port) =>
+      assertEquals(handshake(port, "/rooms/lobby", "shaking")(), (101, Some("shaking")))
+      assertEquals(seen.get, Some("shaking"))
     }
   }
 

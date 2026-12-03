@@ -63,7 +63,7 @@ class RequestIdSuite extends munit.FunSuite {
     assertEquals(RequestId.current, None)
   }
 
-  test("a thread the request did not start carries no id") {
+  test("a thread the request starts carries no id") {
     val seen = new AtomicReference[Option[String]](Some("unset"))
     RequestId.within("here") {
       val other = Thread.ofVirtual().start(() => seen.set(RequestId.current))
