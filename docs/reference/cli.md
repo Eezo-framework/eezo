@@ -11,7 +11,7 @@ tutorials build; the version string in them changes with every commit.
 draws: the log, the compile errors, the route table, the schema drift and the Config's variables
 as panes, and the schema commands on keys ([the dev loop](../explanation/the-dev-loop.md) describes it). Everything else
 forwards to the application's own `main`. Standing in a module, that is
-`sbt "<id>/run <command> <args>"`. A build with no declared projects keeps `sbt "run <command> <args>"`; a build with one declared project scopes the command to that project.
+`sbt "<id>/run <command> <args>"`. A build with no declared projects keeps `sbt "run <command> <args>"`; a build with one declared project scopes the command to that project. A scaffold with a top-level `enablePlugins(EezoPlugin)` keeps its root application unscoped even when it also declares library modules.
 `eezo db status` and `sbt "run db status"` are the same code path, and so is the sbt task
 `eezoStatus`. A module directory is a valid place to stand: the launcher walks up to the build
 root, selects the project that contains that directory, and runs sbt from the build root. At a
