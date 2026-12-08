@@ -7,7 +7,7 @@ class DevCommandSuite extends munit.FunSuite {
     assertEquals(
       DevCommand.clientRefusal(Some("network-1")),
       "[eezo dev] eezoDev runs on sbt's own terminal, and this sbt is a client of a server " +
-        "(channel network-1). Run `eezo dev`, or `sbt --server eezoDev` on an sbt 2 project; " +
+        "(channel network-1). Run `eezo dev`, or `sbt --server eezoDev`; " +
         "`eezoDev --once` builds, starts and stops from anywhere."
     )
     assert(DevCommand.clientRefusal(None).contains("(channel ?)"))

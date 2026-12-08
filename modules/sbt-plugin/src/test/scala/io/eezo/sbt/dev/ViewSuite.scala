@@ -76,7 +76,6 @@ class ViewSuite extends munit.FunSuite {
   /** [[model]], then `events` after it. */
   private def after(m: Model, events: Event*): Model = afterAll(m, events)
 
-  // A `Seq` overload rather than a splice: `xs: _*` and `xs*` are each one axis's spelling.
   private def afterAll(m: Model, events: Seq[Event]): Model =
     events.foldLeft(m)((acc, e) => Update(acc, e)._1)
 

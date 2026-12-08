@@ -7,7 +7,6 @@ class UpdateSuite extends munit.FunSuite {
 
   private def run(m: Model, events: Event*): (Model, Vector[Effect]) = runAll(m, events)
 
-  // A `Seq` overload rather than a splice: `xs: _*` and `xs*` are each one axis's spelling.
   private def runAll(m: Model, events: Seq[Event]): (Model, Vector[Effect]) =
     events.foldLeft((m, Vector.empty[Effect])) { case ((model, effects), e) =>
       val (next, more) = Update(model, e)

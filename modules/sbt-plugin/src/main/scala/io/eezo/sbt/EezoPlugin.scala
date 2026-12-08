@@ -18,15 +18,6 @@ import sbt.plugins.JvmPlugin
   * triggered by `allRequirements`, so it is enabled either way. What declaring the dependency
   * guarantees is that this plugin's settings land after `JvmPlugin`'s, so the
   * `Compile / sourceGenerators +=` below appends to that baseline instead of being clobbered by it.
-  *
-  * This source is compiled against sbt 1 on Scala 2.12 and against sbt 2 on Scala 3, so it must
-  * stay inside the subset both accept. Nothing on the 2.12 axis enforces that subset. `-Xsource:3`
-  * there is permissive rather than restrictive: it lets Scala 3 syntax through, so
-  * `import scala.collection.mutable.*` compiles, while it still accepts Scala 2 constructs that
-  * Scala 3 hard rejects, such as procedure syntax, symbol literals, `forSome`, `do ... while`, and
-  * automatic application of an empty paren method. It says nothing about silent semantic divergence
-  * either, such as a leading infix operand, which compiles clean on both axes and means different
-  * things on each. Building both axes is the only real check.
   */
 object EezoPlugin extends AutoPlugin {
 
@@ -201,7 +192,10 @@ object EezoPlugin extends AutoPlugin {
     eezoTailwindCli        := None,
     Compile / eezoTailwind := tailwind.value,
     Compile / resourceGenerators += (Compile / eezoTailwind).taskValue,
-    watchTriggers += Glob(eezoTailwindInput.value),
+    watchTriggers += Glob(eezoTailwindInput.value)
+  ) ++ stageSettings
+
+  private lazy val stageSettings: Seq[Setting[?]] = Seq(
     // The staged layout is the whole deployment contract: lib/ holds every runtime jar (this
     // project's own classes via packageBin, so directory classpath entries are not shipped raw),
     // db/ holds the committed migrations (present even when empty, so the Dockerfile's COPY never

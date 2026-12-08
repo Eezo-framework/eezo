@@ -1,6 +1,6 @@
 package io.eezo.sbt
 
-import java.io.{ByteArrayOutputStream, File, InputStream}
+import java.io.{File, InputStream}
 import java.net.{HttpURLConnection, URI}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{FileAlreadyExistsException, Files, StandardCopyOption}
@@ -202,15 +202,6 @@ private[sbt] object Tailwind {
     finally in.close()
   }
 
-  /** `InputStream.readAllBytes` is Java 9, and the sbt 1 axis compiles for 8. */
-  private def readAll(in: InputStream): String = {
-    val out    = new ByteArrayOutputStream
-    val buffer = new Array[Byte](8 * 1024)
-    var read   = in.read(buffer)
-    while (read >= 0) {
-      out.write(buffer, 0, read)
-      read = in.read(buffer)
-    }
-    new String(out.toByteArray, StandardCharsets.UTF_8)
-  }
+  private def readAll(in: InputStream): String =
+    new String(in.readAllBytes(), StandardCharsets.UTF_8)
 }

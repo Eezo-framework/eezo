@@ -1,17 +1,18 @@
 package sbt.internal.eezo
 
+import sbt.Keys
 import sbt.State
 import sbt.internal.util.Terminal
 
 /** The handful of `sbt.internal.util.Terminal` members the dev console needs that sbt marks
-  * `private[sbt]`, and the one state attribute, re-exported from a package under `sbt` so the
+  * `private[sbt]`, and the two state attributes, re-exported from a package under `sbt` so the
   * qualifier admits them.
   *
   * This is the one file of the plugin that lives outside `io.eezo.sbt`, and the only place that
   * touches sbt's terminal layer by name: every other file reaches the terminal through it, so an
   * sbt release that renames one of these members breaks exactly one file. The bytecode of each
-  * member is public on both axes (sbt 1.5.8 through 1.12, and 2.0), and a plugin classloader seals
-  * no packages, so the access is honoured at runtime as well as by the compiler.
+  * member is public in sbt 2.1, and a plugin classloader seals no packages, so the access is
+  * honoured at runtime as well as by the compiler.
   *
   * Why these and not jline directly: sbt owns the system terminal and the thread that pumps its
   * input, and a second `TerminalBuilder.terminal()` in the same JVM would race it for every byte.
@@ -69,11 +70,8 @@ object TerminalAccess {
     * boot to make the object, so a session setting is too late; removing the attributes from the
     * state the console runs its tasks under is not. Two attributes: the object itself, and the per
     * command copy sbt's main loop stores while a command runs, which is where the engine looks
-    * first. Named by label, the same on sbt 1 and 2, because the second key is not in the sbt 1.5
-    * API the plugin compiles against.
+    * first.
     */
   def withoutProgress(state: State): State =
-    state.attributes.keys
-      .filter(k => k.label == "activeTaskProgress" || k.label == "currentCommandProgress")
-      .foldLeft(state)((s, k) => s.remove(k))
+    state.remove(Keys.taskProgress).remove(Keys.currentCommandProgress)
 }
