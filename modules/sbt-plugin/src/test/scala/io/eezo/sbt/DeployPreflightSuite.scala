@@ -7,16 +7,6 @@ import java.util.concurrent.TimeUnit
 
 import munit.FunSuite
 
-/** `eezo deploy` run as a process, with a fake `fly` and a fake `sbt` first on a PATH that holds
-  * nothing else but `/usr/bin` and `/bin`, so no real Fly account and no real build can be reached
-  * from a suite. On macOS that PATH also makes the launcher run under `/bin/bash` 3.2, the shell
-  * many users get from `#!/usr/bin/env bash`, which is how a bash 4 construct is caught before a
-  * user meets it. The fake sbt behaves as sbt does under CI, where the site deploys from: it writes
-  * a screen clear escape on stdout at exit unless it is asked for no format.
-  *
-  * It lives here because the launcher has no module of its own, and this is the project `+test`
-  * reaches that already holds the deploy pins.
-  */
 class DeployPreflightSuite extends FunSuite {
 
   import DeployPreflightSuite._
@@ -202,6 +192,24 @@ class DeployPreflightSuite extends FunSuite {
       config = "[error] Nonzero exit code returned from runner: 1\n" +
         "[error] (Compile / run) Nonzero exit code returned from runner: 1\n" +
         "[error] Total time: 3 s, completed 3 Nov 2026, 10:00:00\n",
+      configErr = refusal,
+      configCode = 1
+    )
+    assertEquals(run.code, 1)
+    assertEquals(run.err, refusal)
+    assertEquals(run.out, "")
+    assertEquals(run.sbtCalls, List(Config))
+    assertEquals(run.flyCalls, List("auth whoami"))
+  }
+
+  test(
+    "eezo config refusing on sbt 2 stops the deploy the same, in sbt 2's words for the exit code"
+  ) {
+    val refusal = "[eezo] stripe.key is Redacted and application.conf states it as a literal\n"
+    val run     = deploy(
+      config = "[error] nonzero exit code returned from runner: 1\n" +
+        "[error] (Compile / run) nonzero exit code returned from runner: 1\n" +
+        "[error] elapsed time: 0 s, cache 100%, 7 disk cache hits\n",
       configErr = refusal,
       configCode = 1
     )
@@ -474,6 +482,41 @@ class DeployPreflightSuite extends FunSuite {
     assertStaged(run)
   }
 
+  test("the line the thin client of sbt 2 writes on stdout never reaches the rows") {
+    val run = deploy(
+      config = "SHOP_PORT\tport\tplain\trequired\n",
+      flyToml = generatedToml + "\n[env]\n  SHOP_PORT = '8080'\n"
+    )
+    assertStaged(run)
+    assert(
+      run.sbtCalls.forall(_.startsWith("--server ")),
+      s"sbt ran as a thin client: ${run.sbtCalls}"
+    )
+  }
+
+  test("the stage is deployed from the directory sbt names, wherever the plugin put it") {
+    val run = deploy(stage = NamedStage)
+    assertEquals(
+      run.out,
+      "→ deploying to Fly (migrations run before the new version takes traffic)\n"
+    )
+    assertEquals(run.code, 1)
+    assertEquals(run.sbtCalls, List(Config, Stage))
+    val shipped = run.flyCalls.last
+    assert(shipped.startsWith("deploy /"), shipped)
+    assert(shipped.contains(s"/project/$NamedStage --config /"), shipped)
+    assert(shipped.endsWith("/project/fly.toml"), shipped)
+  }
+
+  test("a stage directory without a Dockerfile stops the deploy before fly is asked to ship it") {
+    val run = deploy(stage = NamedStage, dockerfile = false)
+    assertEquals(run.out, "")
+    assert(run.err.startsWith("✗ staging produced no Dockerfile at /"), run.err)
+    assert(run.err.endsWith(s"/project/$NamedStage\n"), run.err)
+    assertEquals(run.code, 1)
+    assertReadOnly(run)
+  }
+
   test("the launcher uses nothing macOS's /bin/bash 3.2 lacks") {
     val source = new String(Files.readAllBytes(launcher.toPath), UTF_8)
     val bash4  = List("declare -A", "local -A", "typeset -A", "mapfile", "readarray", ",,}", "^^}")
@@ -502,10 +545,12 @@ class DeployPreflightSuite extends FunSuite {
 object DeployPreflightSuite {
 
   /** What the fake sbt logs for the preflight's `eezo config`. */
-  val Config = "-error -batch -Dsbt.log.noformat=true run config"
+  val Config = "--server -error -batch -Dsbt.log.noformat=true run config"
 
   /** What the fake sbt logs for the staging step. */
-  val Stage = "-error -batch -Dsbt.log.noformat=true eezoStage"
+  val Stage = "--server -error -batch -Dsbt.log.noformat=true print eezoStage"
+
+  val NamedStage = "target/out/jvm/scala-3.9.0/shop/eezo/stage"
 
   /** The header of every preflight refusal, which the per variable lines follow. */
   val header: String =
@@ -550,7 +595,9 @@ object DeployPreflightSuite {
       secretsCode: Int = 0,
       flyToml: String = generatedToml,
       migrations: Boolean = false,
-      pluginsSbt: String = ""
+      pluginsSbt: String = "",
+      stage: String = "",
+      dockerfile: Boolean = true
   ): Run = {
     val root    = Files.createTempDirectory("eezo-deploy")
     val bin     = Files.createDirectory(root.resolve("bin"))
@@ -562,6 +609,8 @@ object DeployPreflightSuite {
     write(fixture.resolve("secrets.out"), secrets)
     write(fixture.resolve("secrets.err"), secretsErr)
     write(fixture.resolve("secrets.code"), secretsCode.toString)
+    write(fixture.resolve("stage.dir"), stage)
+    write(fixture.resolve("stage.dockerfile"), if (dockerfile) "yes" else "")
     write(project.resolve("fly.toml"), flyToml)
     if (pluginsSbt.nonEmpty) {
       val dir = Files.createDirectory(project.resolve("project"))
@@ -598,12 +647,25 @@ object DeployPreflightSuite {
          |  *" -Dsbt.log.noformat=true "*) ;;
          |  *) [ -z "$$CI" ] || clear='\\033[0J' ;;
          |esac
+         |case " $$* " in
+         |  *" --server "*) ;;
+         |  *) echo '[info] server was not detected. starting an instance' ;;
+         |esac
          |case "$$*" in
          |  *"run config")
          |    cat '$f/config.out'
          |    printf "$$clear"
          |    cat '$f/config.err' >&2
          |    exit "$$(cat '$f/config.code')" ;;
+         |  *"print eezoStage")
+         |    if [ -s '$f/stage.dir' ]; then
+         |      stage="$$(pwd)/$$(cat '$f/stage.dir')"
+         |      mkdir -p "$$stage"
+         |      [ ! -s '$f/stage.dockerfile' ] || echo 'FROM scratch' > "$$stage/Dockerfile"
+         |      echo "$$stage"
+         |      printf "$$clear"
+         |      exit 0
+         |    fi ;;
          |esac
          |printf "$$clear"
          |exit 1

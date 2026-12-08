@@ -77,7 +77,8 @@ Deploying is done with `eezo deploy` on Fly.io.
 
 - **JDK 25 or newer.** Eezo needs virtual threads to not be pinned on `synchronized`.
 - **Scala 3.9.**
-- **sbt 1.5.8 or newer, or sbt 2.0.6 or newer.** The plugin is published for both.
+- **sbt 2.1 or newer.** The plugin does not support sbt 1. For an application on sbt 1 or on
+  sbt 2.0, `eezo upgrade` does [the move to sbt 2.1](docs/reference/sbt-plugin.md).
 - **Postgres**, for an application with a database layer. The default connection is a local
   Postgres. One of the few Eezo configurations is for [the database](docs/how-to/configure-the-database.md).
 
@@ -116,7 +117,7 @@ Every artifact is published at the same version, under the `io.eezo` group:
 | `eezo-upickle` | the JSON adapter for API routes: `api.Serde` for any model through upickle, not carried by the umbrella                |
 | `eezo-config` | `Config`: the application's own configuration, read from `application.conf`, sections included                      |
 | `eezo-core` | what the others build on: `Parser` and `Redacted`, HTML tree and DSL, derivation, model keys                         |
-| `sbt-eezo` | the sbt plugin that generates the route table, for sbt 1 and sbt 2                                                   |
+| `sbt-eezo` | the sbt plugin that generates the route table, for sbt 2.1 or newer                                                  |
 
 An application has one or two layers, the http layer and the database layer. Use a layer by extending the appropriate trait in your app:
 - `DbApp` from `eezo-db`
@@ -308,10 +309,14 @@ Issues and pull requests are welcome at
 runs:
 
 ```bash
-sbt scalafmtCheckAll scalafmtSbtCheck   # one formatter, one configuration
-sbt +compile Test/compile               # the plugin is built for sbt 1 and sbt 2
-sbt +test
+sbt --server -batch scalafmtCheckAll scalafmtSbtCheck   # one formatter, one configuration
+sbt --server -batch compile Test/compile                # every module and its test sources
+sbt --server -batch testFull                            # every suite, none from sbt's cache
 ```
+
+The build runs on sbt 2, where a plain `sbt` is a thin client: it joins its arguments into one
+command and leaves a server running. `--server -batch` makes each line one sbt that reads each
+argument as one command and exits.
 
 The `db` suite starts a real Postgres through testcontainers, so it needs a Docker daemon.
 `sbt check` runs the regression half of that suite, and `sbt backlog` runs the tests that

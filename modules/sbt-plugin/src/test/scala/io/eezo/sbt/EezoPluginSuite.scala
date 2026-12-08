@@ -186,4 +186,113 @@ class EezoPluginSuite extends munit.FunSuite {
     assert(!EezoPlugin.authDeclared(Seq(sbt.ModuleID("com.example", "eezo-auth", "1.0"))))
     assert(EezoPlugin.authDeclared(Seq(db, auth(Some("test")), auth(None))))
   }
+
+  private def settingOf[A](key: sbt.SettingKey[A]): Option[A] =
+    EezoPlugin.projectSettings.collectFirst {
+      case setting if setting.key == key.scopedKey =>
+        setting.init.evaluate(sbt.Def.empty(using _ => Nil)).asInstanceOf[A]
+    }
+
+  test("run reads the terminal, so that freeze can ask before a destructive change") {
+    import sbt./
+    assertEquals(settingOf(sbt.Compile / sbt.Keys.run / sbt.Keys.connectInput), Some(true))
+  }
+
+  test("the deployment image is Java 25 when the build names no other version") {
+    assertEquals(settingOf(EezoPlugin.autoImport.eezoJavaVersion), Some("25"))
+  }
+
+  private def resolved(modules: (String, sbt.ModuleID)*): sbt.UpdateReport =
+    sbt.UpdateReport(
+      new java.io.File("resolved"),
+      modules
+        .groupMap(_._1)(_._2)
+        .map { case (configuration, found) =>
+          sbt.ConfigurationReport(
+            sbt.ConfigRef(configuration),
+            found.map(module => sbt.ModuleReport(module, Vector.empty, Vector.empty)).toVector,
+            Vector.empty
+          )
+        }
+        .toVector,
+      sbt.UpdateStats(0L, 0L, 0L, false),
+      Map.empty
+    )
+
+  private val resolvedDb = sbt.ModuleID("io.eezo", "eezo-db_3", "1.0")
+
+  test("eezo-db that the compiler sees is on the classpath, by its resolved name or its bare one") {
+    assert(EezoPlugin.dbOnClasspath(resolved("compile-internal" -> resolvedDb)))
+    assert(EezoPlugin.dbOnClasspath(resolved("compile-internal" -> resolvedDb.withName("eezo-db"))))
+  }
+
+  test("eezo-db that only the tests or the runtime see is not on the classpath of the compiler") {
+    assert(!EezoPlugin.dbOnClasspath(resolved("test" -> resolvedDb, "test-internal" -> resolvedDb)))
+    assert(!EezoPlugin.dbOnClasspath(resolved("runtime" -> resolvedDb)))
+    assert(!EezoPlugin.dbOnClasspath(resolved()))
+  }
+
+  test("only eezo-db of io.eezo counts as the database layer") {
+    val compiled = "compile-internal"
+    assert(
+      !EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withOrganization("com.example")))
+    )
+    assert(!EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withName("eezo-dbx_3"))))
+    assert(!EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withName("eezo-http_3"))))
+  }
+
+  test("eezo-db among the other modules that the compiler sees is on the classpath") {
+    val upickle = sbt.ModuleID("com.lihaoyi", "upickle_3", "4.0.0")
+    assert(
+      EezoPlugin.dbOnClasspath(
+        resolved("compile-internal" -> upickle, "compile-internal" -> resolvedDb)
+      )
+    )
+    assert(!EezoPlugin.dbOnClasspath(resolved("compile-internal" -> upickle)))
+  }
+
+  private def file(first: String, more: String*): java.io.File =
+    java.nio.file.Paths.get(first, more*).toFile
+
+  test("the routes written by hand are read from the app directory of the Scala sources") {
+    assertEquals(
+      EezoPlugin.appRoot(file("shop", "src", "main", "scala")),
+      file("shop", "src", "main", "scala", "app")
+    )
+  }
+
+  test("the route table is written as io/eezo/generated/Routes.scala under the managed sources") {
+    assertEquals(
+      EezoPlugin.routesFile(file("shop", "target", "src_managed", "main")),
+      file("shop", "target", "src_managed", "main", "io", "eezo", "generated", "Routes.scala")
+    )
+  }
+
+  test("the stamp of the route table and the cache of its generator have their own names") {
+    assertEquals(
+      EezoPlugin.routesStamp(file("streams", "cache")),
+      file("streams", "cache", "eezo-routes.version")
+    )
+    assertEquals(
+      EezoPlugin.routesCache(file("streams", "cache")),
+      file("streams", "cache", "eezo-routes")
+    )
+  }
+
+  test("the sources the generator reads are the Scala files at every depth, and no other file") {
+    val root = java.nio.file.Files.createTempDirectory("eezo-plugin-suite")
+    def written(relative: String): java.io.File = {
+      val path = root.resolve(relative)
+      java.nio.file.Files.createDirectories(path.getParent)
+      java.nio.file.Files.write(path, Array.emptyByteArray).toFile
+    }
+    try {
+      val model = written("Book.scala")
+      val page  = written("app/books/_id/Show.scala")
+      written("app/books/notes.txt")
+      written("app/books/Show.java")
+      assertEquals(EezoPlugin.scalaSources(root.toFile), Set(model, page))
+      assertEquals(EezoPlugin.scalaSources(new java.io.File(root.toFile, "app")), Set(page))
+    } finally sbt.io.IO.delete(root.toFile)
+  }
 }

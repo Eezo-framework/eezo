@@ -745,14 +745,6 @@ class RouteGeneratorSuite extends munit.FunSuite {
 
   // ------------------------------------------------------- the helpers a compiler sees for real
 
-  /** Where the one compiled copy of the emitted guard helpers lives.
-    *
-    * ADR 0002 cross builds this plugin for sbt 1 on Scala 2.12, so no Scala 3 module can depend on
-    * it and compile what `render` returns. `modules/eezo`'s `GeneratedGuardForSuite` therefore
-    * holds a copy and compiles that, which is a drift waiting to happen. Reading the file here and
-    * demanding the emitted text verbatim is the whole pin: a helper that changes without its copy
-    * changing is a failure in this suite, on both axes, with no shared artifact to publish.
-    */
   private val compiledCopy = "modules/eezo/src/test/scala/io/eezo/GeneratedGuardForSuite.scala"
 
   /** The file, found from the working directory sbt runs a suite in and from its parents, so that
@@ -800,5 +792,14 @@ class RouteGeneratorSuite extends munit.FunSuite {
     assert(
       !clue(RouteGenerator.render(Seq.empty, Seq.empty, dbOnClasspath = true)).contains("storeFor")
     )
+  }
+
+  test("the watched sources are the Scala files under the source directory, at any depth") {
+    val source  = java.nio.file.Paths.get("/app/src/main/scala")
+    val watched = RouteGenerator.watched(source.toFile)
+    assert(watched.matches(source.resolve("Main.scala")))
+    assert(watched.matches(source.resolve("app/posts/_id/Show.scala")))
+    assert(!watched.matches(source.resolve("app/posts/notes.txt")))
+    assert(!watched.matches(source.resolve("app/posts")))
   }
 }

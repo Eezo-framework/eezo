@@ -99,4 +99,8 @@ class TailwindSuite extends munit.FunSuite {
       )
     )
   }
+
+  test("the stylesheet is tailwind.css at the root of the project") {
+    assertEquals(Tailwind.input(new File("/app")), new File("/app/tailwind.css"))
+  }
 }
