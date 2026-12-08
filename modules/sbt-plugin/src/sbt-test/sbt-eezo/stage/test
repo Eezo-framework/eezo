@@ -1,0 +1,8 @@
+> eezoStage
+$ exists target/eezo/stage/Dockerfile
+$ exists target/eezo/stage/lib
+$ exists target/eezo/stage/db
+> clean
+$ absent target/eezo/stage/Dockerfile
+$ absent target/eezo/stage/lib
+$ absent target/eezo/stage/db

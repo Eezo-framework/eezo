@@ -612,10 +612,9 @@ MSG
 
   config_preflight
 
-  # The stage directory is asked of sbt, not assumed. `eezoStage` puts it under sbt's `target`,
-  # which is target/ in an sbt 1 project and target/out/jvm/scala-<version>/<name>/ in an sbt 2
-  # one. `print eezoStage` runs the task and writes its value, the directory, as the last line of
-  # stdout, on both. That line is taken off the stream; what else the build printed is replayed.
+  # The stage directory is asked of sbt, not assumed: the plugin of the project decides where it
+  # is. `print eezoStage` runs the task and writes its value, the directory, as the last line of
+  # stdout. That line is taken off the stream; what else the build printed is replayed.
   local staged=0 stage=""
   run_captured "staging the application" sbt_cmd "print eezoStage" || staged=$?
   if [ "$staged" -eq 0 ]; then

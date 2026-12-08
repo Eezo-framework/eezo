@@ -504,10 +504,8 @@ class DeployPreflightSuite extends FunSuite {
     )
   }
 
-  test(
-    "the stage is deployed from the directory sbt names, which on sbt 2 is not target/eezo/stage"
-  ) {
-    val run = deploy(stage = Sbt2Stage)
+  test("the stage is deployed from the directory sbt names, wherever the plugin put it") {
+    val run = deploy(stage = NamedStage)
     assertEquals(
       run.out,
       "→ deploying to Fly (migrations run before the new version takes traffic)\n"
@@ -516,15 +514,15 @@ class DeployPreflightSuite extends FunSuite {
     assertEquals(run.sbtCalls, List(Config, Stage))
     val shipped = run.flyCalls.last
     assert(shipped.startsWith("deploy /"), shipped)
-    assert(shipped.contains(s"/project/$Sbt2Stage --config /"), shipped)
+    assert(shipped.contains(s"/project/$NamedStage --config /"), shipped)
     assert(shipped.endsWith("/project/fly.toml"), shipped)
   }
 
   test("a stage directory without a Dockerfile stops the deploy before fly is asked to ship it") {
-    val run = deploy(stage = Sbt2Stage, dockerfile = false)
+    val run = deploy(stage = NamedStage, dockerfile = false)
     assertEquals(run.out, "")
     assert(run.err.startsWith("✗ staging produced no Dockerfile at /"), run.err)
-    assert(run.err.endsWith(s"/project/$Sbt2Stage\n"), run.err)
+    assert(run.err.endsWith(s"/project/$NamedStage\n"), run.err)
     assertEquals(run.code, 1)
     assertReadOnly(run)
   }
@@ -562,7 +560,7 @@ object DeployPreflightSuite {
   /** What the fake sbt logs for the staging step. */
   val Stage = "--server -error -batch -Dsbt.log.noformat=true print eezoStage"
 
-  val Sbt2Stage = "target/out/jvm/scala-3.9.0/shop/eezo/stage"
+  val NamedStage = "target/out/jvm/scala-3.9.0/shop/eezo/stage"
 
   /** The header of every preflight refusal, which the per variable lines follow. */
   val header: String =

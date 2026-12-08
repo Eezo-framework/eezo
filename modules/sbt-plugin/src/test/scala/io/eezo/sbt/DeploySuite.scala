@@ -1,5 +1,7 @@
 package io.eezo.sbt
 
+import java.io.File
+
 import munit.FunSuite
 
 /** The Dockerfile is a contract with the platform, so its load-bearing lines are pinned: the
@@ -29,5 +31,12 @@ class DeploySuite extends FunSuite {
   test("the base image is a JRE at the configured version, and nothing build-shaped") {
     assert(rendered.contains("FROM eclipse-temurin:25-jre-noble"))
     assert(!rendered.toLowerCase.contains("sbt"))
+  }
+
+  test("the stage is target/eezo/stage under the base directory of the application") {
+    assertEquals(
+      Deploy.stageDirectory(new File("/srv/shop")),
+      new File("/srv/shop/target/eezo/stage")
+    )
   }
 }

@@ -203,7 +203,7 @@ object EezoPlugin extends AutoPlugin {
     // user-edited, and `Deploy.dockerfile`'s comment says why its shape is what it is.
     eezoStage := {
       val log   = streams.value.log
-      val stage = target.value / "eezo" / "stage"
+      val stage = Deploy.stageDirectory(baseDirectory.value)
       val lib   = stage / "lib"
       IO.delete(stage)
       IO.createDirectory(lib)
@@ -237,7 +237,8 @@ object EezoPlugin extends AutoPlugin {
 
       log.info(s"eezoStage: ${jars.size} jars staged at $stage")
       stage
-    }
+    },
+    cleanFiles += Deploy.stageDirectory(baseDirectory.value)
   )
 
   /** `eezoDev`: the dev console, a command of its own (`dev.DevCommand`) rather than an alias for
