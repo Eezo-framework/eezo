@@ -1,0 +1,7 @@
+> db/publish
+> testkit/publish
+> providedDatabaseGetsTheDatabaseStore
+> optionalDatabaseGetsTheDatabaseStore
+> databaseOfASiblingGetsTheDatabaseStore
+> databaseOfTheTestsAloneGetsTheMemoryStore
+-> models/compile

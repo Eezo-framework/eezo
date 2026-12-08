@@ -201,4 +201,43 @@ class EezoPluginSuite extends munit.FunSuite {
   test("the deployment image is Java 25 when the build names no other version") {
     assertEquals(settingOf(EezoPlugin.autoImport.eezoJavaVersion), Some("25"))
   }
+
+  private def resolved(modules: (String, sbt.ModuleID)*): sbt.UpdateReport =
+    sbt.UpdateReport(
+      new java.io.File("resolved"),
+      modules
+        .groupMap(_._1)(_._2)
+        .map { case (configuration, found) =>
+          sbt.ConfigurationReport(
+            sbt.ConfigRef(configuration),
+            found.map(module => sbt.ModuleReport(module, Vector.empty, Vector.empty)).toVector,
+            Vector.empty
+          )
+        }
+        .toVector,
+      sbt.UpdateStats(0L, 0L, 0L, false),
+      Map.empty
+    )
+
+  private val resolvedDb = sbt.ModuleID("io.eezo", "eezo-db_3", "1.0")
+
+  test("eezo-db that the compiler sees is on the classpath, by its resolved name or its bare one") {
+    assert(EezoPlugin.dbOnClasspath(resolved("compile-internal" -> resolvedDb)))
+    assert(EezoPlugin.dbOnClasspath(resolved("compile-internal" -> resolvedDb.withName("eezo-db"))))
+  }
+
+  test("eezo-db that only the tests or the runtime see is not on the classpath of the compiler") {
+    assert(!EezoPlugin.dbOnClasspath(resolved("test" -> resolvedDb, "test-internal" -> resolvedDb)))
+    assert(!EezoPlugin.dbOnClasspath(resolved("runtime" -> resolvedDb)))
+    assert(!EezoPlugin.dbOnClasspath(resolved()))
+  }
+
+  test("only eezo-db of io.eezo counts as the database layer") {
+    val compiled = "compile-internal"
+    assert(
+      !EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withOrganization("com.example")))
+    )
+    assert(!EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withName("eezo-dbx_3"))))
+    assert(!EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withName("eezo-http_3"))))
+  }
 }
