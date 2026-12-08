@@ -133,6 +133,10 @@ lazy val shop = (project in file("shop"))
     // handler and the guard and never when the route table is built, so no suite needs them in its
     // environment.
     Test / fork := true,
+    // One forked JVM for the whole project, as on sbt 1. sbt 2.1 splits the suites of a forked
+    // project over two JVMs by default. Each JVM has its own installed value, so the split is
+    // not unsafe, but it makes the sentence above false.
+    Test / testTopology := TestTopology.subprojectExclusive,
     Compile / run / mainClass := Some("Main"),
     runInProjectDir
   )
