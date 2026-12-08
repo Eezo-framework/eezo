@@ -100,7 +100,7 @@ export EEZO_SECRET=$(openssl rand -base64 32)   # or leave it out and sign in ag
 sbt --server -batch shop/run    # http://localhost:8080
 ```
 
-`sbt shop/testFull` runs the shop's own suite against a Postgres of its own, started through Docker.
+`sbt --server -batch shop/testFull` runs the shop's own suite against a Postgres of its own, started through Docker.
 
 ## Calling the shop from a program
 
