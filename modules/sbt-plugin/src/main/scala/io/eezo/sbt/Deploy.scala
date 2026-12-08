@@ -50,7 +50,7 @@ private[sbt] object Deploy {
 
   private def copyMigrations(migrations: File, staged: File): Unit = {
     IO.createDirectory(staged)
-    if (migrations.exists) IO.copyDirectory(migrations, staged)
+    IO.copyDirectory(migrations, staged)
   }
 
   def entry(mainClass: Option[String]): String =
