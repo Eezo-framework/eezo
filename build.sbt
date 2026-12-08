@@ -229,9 +229,9 @@ lazy val sbtEezo = (project in file("modules/sbt-plugin"))
       Seq(file)
     }.taskValue,
     // The build level Scala 3.9.0 cannot build an sbt 1 plugin, so a plain `sbt compile`
-    // would fail. Nor can it build an sbt 2 plugin: it writes TASTy 28.9, and sbt 2 compiles
-    // `build.sbt` with a Scala 3.8.4 that reads up to 28.8, so the build would not load. Each axis
-    // takes the Scala version of the sbt it targets, see `Toolchain`.
+    // would fail. Nor can it build an sbt 2 plugin: it writes TASTy 28.9, and the sbt 2 of the
+    // floor compiles `build.sbt` with a Scala 3.8.4 that reads up to 28.8, so the build would not
+    // load. Each axis takes the Scala version of the sbt it targets, see `Toolchain`.
     scalaVersion       := Toolchain.PluginScalaVersion,
     crossScalaVersions := Seq(Toolchain.PluginScalaVersion, Toolchain.Sbt2PluginScalaVersion),
     // Both compilers get a stated bytecode target on both axes, so that no half of a published jar
@@ -289,6 +289,7 @@ lazy val root = (project in file("."))
   .aggregate(core, config, http, db, live, auth, testkit, eezo, eezoUpickle, sbtEezo)
   .enablePlugins(ScalaUnidocPlugin)
   .settings(commonSettings)
+  .settings(recordsLocalVersion)
   .settings(
     // The name `eezo` belongs to the published umbrella module above; the root is the unpublished
     // aggregate.
@@ -335,7 +336,11 @@ lazy val root = (project in file("."))
 lazy val writeLocalVersion =
   taskKey[File]("Records the locally published version and toolchain for the examples build.")
 
-writeLocalVersion := {
+// A setting of the root alone, which `root` takes below: sbt 2 adds a bare setting of this file to
+// every subproject, and the file would then be written once for each of them. `Def.uncached`,
+// because the task exists for the file it writes, and sbt 2 refuses to cache a task whose result
+// is a `File` for that reason.
+lazy val recordsLocalVersion: Setting[?] = writeLocalVersion := Def.uncached {
   val destination = (ThisBuild / baseDirectory).value / ".eezo-version"
   // key=value, not positional lines, so a reader that only recognises the current keys rejects a
   // file from an earlier format by name instead of misreading it by position.
@@ -349,7 +354,10 @@ writeLocalVersion := {
   destination
 }
 
-addCommandAlias("publishLocalForExample", ";publishLocal;writeLocalVersion")
+// `+publishLocal`, because the examples build runs on sbt 2 and resolves the sbt 2 axis of the
+// plugin, which only the cross publishes. The framework modules have one Scala version and are
+// published once either way.
+addCommandAlias("publishLocalForExample", ";+publishLocal;root/writeLocalVersion")
 
 // The demo app: a real model, a real schema, and the `eezo db` CLI driving them. The
 // framework's own correctness lives in `db`'s test suite, not here.

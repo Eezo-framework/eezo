@@ -43,9 +43,11 @@ def layer(artifact: String) = "io.eezo" %% artifact % EezoVersion.value
 
 // `freeze` writes `db/migrations` and `db/schema.json` against the working directory; pin the
 // forked run to the project dir so the terminal commands and the dev loop write one place.
+// `Def.uncached`, because sbt 2 caches the result of a task and `ForkOptions` has no serialiser.
 lazy val runInProjectDir =
-  Compile / run / forkOptions := (Compile / run / forkOptions).value
-    .withWorkingDirectory(baseDirectory.value)
+  Compile / run / forkOptions := Def.uncached {
+    (Compile / run / forkOptions).value.withWorkingDirectory(baseDirectory.value)
+  }
 
 // The http layer alone: one handwritten route, no database, no derivation. `derives Table` does not
 // compile here.

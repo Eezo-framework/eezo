@@ -23,7 +23,9 @@ object Toolchain {
     * build cannot read, and the build then fails to load with `value autoImport is not a member of
     * object io.eezo.sbt.EezoPlugin`. So, like `PluginScalaVersion`, this is sbt's version to
     * choose, not eezo's, and it stays where it is when `ScalaVersion` moves. It moves when the
-    * floor in `Sbt2Version` moves to an sbt whose Scala 3 is newer.
+    * floor in `Sbt2Version` moves to an sbt whose Scala 3 is newer. sbt 2.1, which this build runs
+    * on, is such an sbt: its Scala 3 is 3.9.0, and it reads the TASTy the 3.8.4 axis writes, which
+    * is how the examples and the site load the plugin.
     */
   val Sbt2PluginScalaVersion = "3.8.4"
 
@@ -36,9 +38,10 @@ object Toolchain {
   /** The sbt 2 the second axis of `sbt-eezo` is built against, and therefore the oldest sbt 2 the
     * plugin promises to work on. Whatever this axis compiles against becomes the floor: any API the
     * route table generator reaches for that landed after 2.0.0 turns into a hard requirement. 2.0.6
-    * is the current sbt 2 release, and the version recommended by `research/sbt-plugin.md` on the
-    * unmerged `research/sbt-plugin` branch, so users still on 2.0.0 through 2.0.5 have to upgrade
-    * before they can take the plugin.
+    * was the current sbt 2 release when the axis was added, and the version recommended by
+    * `research/sbt-plugin.md` on the unmerged `research/sbt-plugin` branch, so users still on 2.0.0
+    * through 2.0.5 have to upgrade before they can take the plugin. It is deliberately not the sbt
+    * this build runs on, for the reason `Sbt1Floor` gives.
     */
   val Sbt2Version = "2.0.6"
 
