@@ -5,9 +5,7 @@ class UpdateSuite extends munit.FunSuite {
 
   private val start: Model = Model.initial("todo", 80, 24, now = 1000L)
 
-  private def run(m: Model, events: Event*): (Model, Vector[Effect]) = runAll(m, events)
-
-  private def runAll(m: Model, events: Seq[Event]): (Model, Vector[Effect]) =
+  private def run(m: Model, events: Event*): (Model, Vector[Effect]) =
     events.foldLeft((m, Vector.empty[Effect])) { case ((model, effects), e) =>
       val (next, more) = Update(model, e)
       (next, effects ++ more)
@@ -91,14 +89,14 @@ class UpdateSuite extends munit.FunSuite {
   test("Enter holds what was typed and asks the next path; Enter on the last one restarts") {
     val (asked, _)   = run(start, Event.ConfigReported(refused), Event.Pressed(Key.Char('e')))
     val (next, none) =
-      runAll(asked, typing("80800") ++ Seq(Event.Pressed(Key.Backspace), Event.Pressed(Key.Enter)))
+      run(asked, typing("80800") ++ Seq(Event.Pressed(Key.Backspace), Event.Pressed(Key.Enter))*)
     assertEquals(none, Vector.empty[Effect])
     assertEquals(next.supplied, Map("SHOP_PORT" -> Typed("8080")))
     assertEquals(
       next.prompt.collect { case p: Prompt.Supply => p.asks.map(_.path) },
       Some(Vector("stripe.key"))
     )
-    val (done, restart) = runAll(next, typing("sk_test") :+ Event.Pressed(Key.Enter))
+    val (done, restart) = run(next, typing("sk_test") :+ Event.Pressed(Key.Enter)*)
     assertEquals(restart, Vector[Effect](Effect.Restart))
     assertEquals(done.prompt, None)
     assertEquals(done.supplied, Map("SHOP_PORT" -> Typed("8080"), "STRIPE_KEY" -> Typed("sk_test")))
@@ -110,11 +108,11 @@ class UpdateSuite extends munit.FunSuite {
 
   test("what the prompt took reaches the environment of the next fork, over an inherited value") {
     val (asked, _) = run(start, Event.ConfigReported(refused), Event.Pressed(Key.Char('e')))
-    val (done, _)  = runAll(
+    val (done, _)  = run(
       asked,
       typing("8080") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("sk_test") :+ Event.Pressed(
         Key.Enter
-      )
+      )*
     )
     val env = new java.util.HashMap[String, String]
     env.put("SHOP_PORT", "eighty")
@@ -125,7 +123,7 @@ class UpdateSuite extends munit.FunSuite {
 
   test("Esc closes the prompt, keeps what Enter held, and restarts nothing") {
     val (asked, _) = run(start, Event.ConfigReported(refused), Event.Pressed(Key.Char('e')))
-    val (held, _)  = runAll(asked, typing("8080") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("sk"))
+    val (held, _)  = run(asked, typing("8080") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("sk")*)
     val (closed, effects) = run(held, Event.Pressed(Key.Escape))
     assertEquals(effects, Vector.empty[Effect])
     assertEquals(closed.prompt, None)
@@ -163,7 +161,7 @@ class UpdateSuite extends munit.FunSuite {
         Prompt.Supply(Vector(Ask("port", "PORT", Some("SHOP_PORT"), redacted = false)), Typed.empty)
       )
     )
-    val (retyped, restart) = runAll(asked, typing("8080") :+ Event.Pressed(Key.Enter))
+    val (retyped, restart) = run(asked, typing("8080") :+ Event.Pressed(Key.Enter)*)
     assertEquals(restart, Vector[Effect](Effect.Restart))
     assertEquals(retyped.supplied, Map("PORT" -> Typed("8080")))
   }
@@ -184,7 +182,7 @@ class UpdateSuite extends munit.FunSuite {
     val (asked, _) = run(start, Event.ConfigReported(refused), Event.Pressed(Key.Char('e')))
     val decoder    = new KeyDecoder
     val keys = Seq(0x63, 0x61, 0x66, 0xc3, 0xa9).flatMap(decoder.feed(_)).map(Event.Pressed(_))
-    val (typed, _) = runAll(asked, keys :+ Event.Pressed(Key.Enter))
+    val (typed, _) = run(asked, keys :+ Event.Pressed(Key.Enter)*)
     assertEquals(
       typed.supplied.map { case (k, v) => k -> v.reveal },
       Map("SHOP_PORT" -> "caf\u00e9")
@@ -197,7 +195,7 @@ class UpdateSuite extends munit.FunSuite {
     val keys       = (Seq('a'.toInt, 0xf0, 0x9f, 0x98, 0x80)
       .flatMap(decoder.feed(_)))
       .map(Event.Pressed(_))
-    val (typed, _) = runAll(asked, keys :+ Event.Pressed(Key.Backspace))
+    val (typed, _) = run(asked, keys :+ Event.Pressed(Key.Backspace)*)
     val shown      = typed.prompt.collect { case Prompt.Supply(_, t) => t.reveal }
     assertEquals(shown, Some("a"))
   }
@@ -223,7 +221,7 @@ class UpdateSuite extends munit.FunSuite {
     )
     val keys = typing("80") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("81") ++
       Seq(Event.Pressed(Key.Enter))
-    val (typed, restart) = runAll(asked, keys)
+    val (typed, restart) = run(asked, keys*)
     assertEquals(restart, Vector[Effect](Effect.Restart))
     assertEquals(typed.supplied, Map("PREFIX" -> Typed("80"), "PORT" -> Typed("81")))
   }
@@ -240,7 +238,7 @@ class UpdateSuite extends munit.FunSuite {
   test("a malformed value the console supplied is asked again, and the retyped one replaces it") {
     val (asked, _) = run(start, Event.ConfigReported(refused), Event.Pressed(Key.Char('e')))
     val (wrong, _) =
-      runAll(asked, typing("eighty") ++ Seq(Event.Pressed(Key.Enter), Event.Pressed(Key.Escape)))
+      run(asked, typing("eighty") ++ Seq(Event.Pressed(Key.Enter), Event.Pressed(Key.Escape))*)
     assertEquals(wrong.supplied, Map("SHOP_PORT" -> Typed("eighty")))
     val bad =
       ConfigReport(
@@ -252,7 +250,7 @@ class UpdateSuite extends munit.FunSuite {
       again.prompt,
       Some(Prompt.Supply(Vector(Ask("port", "SHOP_PORT", None, redacted = false)), Typed.empty))
     )
-    val (fixed, restart) = runAll(again, typing("8080") :+ Event.Pressed(Key.Enter))
+    val (fixed, restart) = run(again, typing("8080") :+ Event.Pressed(Key.Enter)*)
     assertEquals(restart, Vector[Effect](Effect.Restart))
     assertEquals(fixed.supplied, Map("SHOP_PORT" -> Typed("8080")))
   }
@@ -260,7 +258,7 @@ class UpdateSuite extends munit.FunSuite {
   test("no toString prints a typed value: not the holder's, the prompt's or the model's") {
     val (asked, _) = run(start, Event.ConfigReported(refused), Event.Pressed(Key.Char('e')))
     val (m, _)     =
-      runAll(asked, typing("sentinel1") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("sentinel2"))
+      run(asked, typing("sentinel1") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("sentinel2")*)
     assertEquals(m.supplied.keySet, Set("SHOP_PORT"))
     val prompt = m.prompt.getOrElse(fail("no prompt"))
     List(Typed("sentinel0").toString, prompt.toString, m.toString).foreach { text =>
@@ -459,7 +457,7 @@ class UpdateSuite extends munit.FunSuite {
   ) {
     val (m, _) = run(start, Event.DriftReported(blocking), Event.Pressed(Key.Char('f')))
     assertEquals(m.prompt, Some(Prompt.FreezeName("")))
-    val (typed, _) = runAll(m, "drop notes".map(c => Event.Pressed(Key.Char(c))))
+    val (typed, _) = run(m, "drop notes".map(c => Event.Pressed(Key.Char(c)))*)
     assertEquals(typed.prompt, Some(Prompt.FreezeName("drop notes")))
     val (fixed, _) = run(typed, Event.Pressed(Key.Backspace), Event.Pressed(Key.Char('s')))
     assertEquals(fixed.prompt, Some(Prompt.FreezeName("drop notes")))
@@ -633,14 +631,14 @@ class UpdateSuite extends munit.FunSuite {
 
   test("the log follows its tail until scrolled up, and G follows again") {
     val lines  = (1 to 100).map(i => Event.AppLine(s"line $i", err = false))
-    val (m, _) = runAll(start, lines)
+    val (m, _) = run(start, lines*)
     assert(m.follow)
     val pane = Layout(80, 24).paneHeight
     assertEquals(Update.effectiveOffset(m), 100 - pane)
     val (up, _) = run(m, Event.Pressed(Key.Up))
     assert(!up.follow)
     assertEquals(Update.effectiveOffset(up), 100 - pane - 1)
-    val (paged, _) = runAll(up, Vector.fill(6)(Event.Pressed(Key.PageUp)))
+    val (paged, _) = run(up, Vector.fill(6)(Event.Pressed(Key.PageUp))*)
     assertEquals(Update.effectiveOffset(paged), 0)
     val (down, _) = run(paged, Event.Pressed(Key.Char('G')))
     assert(down.follow)
@@ -649,7 +647,7 @@ class UpdateSuite extends munit.FunSuite {
 
   test("a resize clamps the scroll offsets") {
     val lines       = (1 to 30).map(i => Event.AppLine(s"line $i", err = false))
-    val (m, _)      = runAll(start, lines)
+    val (m, _)      = run(start, lines*)
     val (up, _)     = run(m, Event.Pressed(Key.Up), Event.Pressed(Key.Up))
     val (taller, _) = run(up, Event.Resized(80, 60))
     assertEquals(Update.effectiveOffset(taller), 0)
@@ -659,7 +657,7 @@ class UpdateSuite extends munit.FunSuite {
 
   test("the log keeps the last two thousand lines") {
     val lines  = (1 to 2500).map(i => Event.AppLine(s"line $i", err = false))
-    val (m, _) = runAll(start, lines)
+    val (m, _) = run(start, lines*)
     assertEquals(m.log.size, LogLine.Keep)
     assertEquals(m.log.head.text, "line 501")
   }

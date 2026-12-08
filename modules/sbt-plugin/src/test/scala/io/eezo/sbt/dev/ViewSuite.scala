@@ -74,9 +74,7 @@ class ViewSuite extends munit.FunSuite {
   private val clean = ConfigReport(Vector(port, key.copy(set = true), currency), Vector.empty)
 
   /** [[model]], then `events` after it. */
-  private def after(m: Model, events: Event*): Model = afterAll(m, events)
-
-  private def afterAll(m: Model, events: Seq[Event]): Model =
+  private def after(m: Model, events: Event*): Model =
     events.foldLeft(m)((acc, e) => Update(acc, e)._1)
 
   private def frameOf(m: Model): Vector[String] = View.frame(m)
@@ -199,12 +197,12 @@ class ViewSuite extends munit.FunSuite {
     "the prompt names the path, the variable, the other one and how many follow; masks a Redacted"
   ) {
     val asked    = after(model(80, 24), Event.ConfigReported(two), Event.Pressed(Key.Char('e')))
-    val redacted = afterAll(asked, typing("sk_test"))
+    val redacted = after(asked, typing("sk_test")*)
     val first    = frameOf(redacted)(23)
     assert(first.contains("stripe.key") && first.contains("STRIPE_KEY"), first)
     assert(first.contains("1 more follows"), first)
     assert(first.contains("•••••••") && !first.contains("sk_test"), first)
-    val plain = afterAll(redacted, Event.Pressed(Key.Enter) +: typing("eur"))
+    val plain = after(redacted, Event.Pressed(Key.Enter) +: typing("eur")*)
     val last  = frameOf(plain)(23)
     assert(last.contains("stripe.currency") && last.contains("SHOP_CURRENCY"), last)
     assert(last.contains("or CURRENCY") && last.contains("eur"), last)
@@ -222,10 +220,10 @@ class ViewSuite extends munit.FunSuite {
       )
     )
     val asked  = after(model(100, 24), Event.ConfigReported(three), Event.Pressed(Key.Char('e')))
-    val second = afterAll(asked, typing("sk") :+ Event.Pressed(Key.Enter))
-    val last   = afterAll(second, typing("eur") :+ Event.Pressed(Key.Enter))
+    val second = after(asked, typing("sk") :+ Event.Pressed(Key.Enter)*)
+    val last   = after(second, typing("eur") :+ Event.Pressed(Key.Enter)*)
     assertEquals(
-      frameOf(afterAll(asked, typing("sk")))(23).trim,
+      frameOf(after(asked, typing("sk")*))(23).trim,
       "stripe.key: STRIPE_KEY ••    2 more follow; Enter sets it, Esc cancels"
     )
     assertEquals(
@@ -233,17 +231,17 @@ class ViewSuite extends munit.FunSuite {
       "stripe.currency: SHOP_CURRENCY (or CURRENCY)     1 more follows; Enter sets it, Esc cancels"
     )
     assertEquals(
-      frameOf(afterAll(last, typing("80")))(23).trim,
+      frameOf(after(last, typing("80")*))(23).trim,
       "port: SHOP_PORT 80    the last one; Enter sets it, Esc cancels"
     )
   }
 
   test("a row the console supplied reads set (session), and no row shows a value") {
     val asked = after(model(80, 24), Event.ConfigReported(two), Event.Pressed(Key.Char('e')))
-    val m     = afterAll(
+    val m     = after(
       asked,
       typing("sk_sentinel") ++ Seq(Event.Pressed(Key.Enter)) ++ typing("eur_sentinel") :+
-        Event.Pressed(Key.Enter)
+        Event.Pressed(Key.Enter)*
     )
     val rows = frameOf(after(m, Event.Pressed(Key.Char('4'))))
     assert(row(rows, "STRIPE_KEY").contains("set (session)"), row(rows, "STRIPE_KEY"))
@@ -254,7 +252,7 @@ class ViewSuite extends munit.FunSuite {
 
   test("a row the console supplied is cyan while the last report still refuses its path") {
     val asked = after(model(80, 24), Event.ConfigReported(two), Event.Pressed(Key.Char('e')))
-    val first = afterAll(asked, typing("sk_sentinel") :+ Event.Pressed(Key.Enter))
+    val first = after(asked, typing("sk_sentinel") :+ Event.Pressed(Key.Enter)*)
     val rows  = View.render(first, Theme(color = true, unicode = true))
     val red   = "\u001b[31m"
     val cyan  = "\u001b[36m"
