@@ -168,8 +168,9 @@ the command's answer and not a build failure:
   the version file.
 - **`SBT_OPTS`**, to which it appends `--enable-native-access=ALL-UNNAMED
   --sun-misc-unsafe-memory-access=allow`, so sbt's own JVM prints no native-access warnings.
-  The forwarded commands run sbt with `-error -batch`, so only compile errors and the
-  application's output reach the terminal. `dev` runs it with `--server -error` and the terminal
+  The forwarded commands run sbt with `--server -error -batch`, so only compile errors and the
+  application's output reach the terminal. With `--server`, each call is one sbt that exits and
+  leaves no server running. `dev` runs it with `--server -error` and the terminal
   attached, `-Dsbt.supershell=false` added so that sbt draws no progress while the build loads,
   since the console needs the keyboard and draws the screen itself (once running, the console
   keeps sbt's progress off on its own, so a bare `sbt eezoDev` is clean too); `--server` is what
