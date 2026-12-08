@@ -310,8 +310,8 @@ runs:
 
 ```bash
 sbt --server -batch scalafmtCheckAll scalafmtSbtCheck   # one formatter, one configuration
-sbt --server -batch +compile Test/compile               # every module and its test sources
-sbt --server -batch +testFull                           # every suite, none from sbt's cache
+sbt --server -batch compile Test/compile                # every module and its test sources
+sbt --server -batch testFull                            # every suite, none from sbt's cache
 ```
 
 The build runs on sbt 2, where a plain `sbt` is a thin client: it joins its arguments into one

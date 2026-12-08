@@ -8,7 +8,7 @@
 // the `enablePlugins` below is not optional.
 
 // Set on `ThisBuild` as well as on each example, because the aggregate sbt generates for
-// `examples/` itself has no sources and otherwise falls back to sbt's own Scala 2.12, saying so on
+// `examples/` itself has no sources and otherwise falls back to sbt's own Scala, saying so on
 // every load.
 ThisBuild / scalaVersion := EezoVersion.scalaVersion
 
