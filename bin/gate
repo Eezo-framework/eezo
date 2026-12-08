@@ -43,7 +43,8 @@
 #
 # modules/db is capture checked. An incremental build hides closure over `this` errors in read
 # and transact, so the gate cleans db before compiling. Never trust a green db build that did not
-# start from clean.
+# start from clean. The clean is followed by db/Test/compile in the same command, because sbt 2
+# gives a later command the test classes of db from its disk cache and the compiler does not run.
 #
 # The db and example suites start Postgres through testcontainers and need a Docker daemon. With
 # colima, Docker is reached through a socket under ~/.colima and testcontainers needs the API
@@ -167,7 +168,7 @@ acquire "$CHECKOUT_LOCK" checkout
 
 step format   "$ROOT" sbt --server -batch scalafmtCheckAll scalafmtSbtCheck
 step prose    "$ROOT" bin/prose-check
-step compile  "$ROOT" sbt --server -batch db/clean +compile Test/compile
+step compile  "$ROOT" sbt --server -batch db/clean db/Test/compile +compile Test/compile
 port_squatters
 step test     "$ROOT" sbt --server -batch +testFull
 
