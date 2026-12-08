@@ -7,16 +7,6 @@ import java.util.concurrent.TimeUnit
 
 import munit.FunSuite
 
-/** `eezo deploy` run as a process, with a fake `fly` and a fake `sbt` first on a PATH that holds
-  * nothing else but `/usr/bin` and `/bin`, so no real Fly account and no real build can be reached
-  * from a suite. On macOS that PATH also makes the launcher run under `/bin/bash` 3.2, the shell
-  * many users get from `#!/usr/bin/env bash`, which is how a bash 4 construct is caught before a
-  * user meets it. The fake sbt behaves as sbt does under CI, where the site deploys from: it writes
-  * a screen clear escape on stdout at exit unless it is asked for no format.
-  *
-  * It lives here because the launcher has no module of its own, and this is the project `+test`
-  * reaches that already holds the deploy pins.
-  */
 class DeployPreflightSuite extends FunSuite {
 
   import DeployPreflightSuite._

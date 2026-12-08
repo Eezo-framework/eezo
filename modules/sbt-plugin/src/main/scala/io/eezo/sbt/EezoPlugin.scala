@@ -27,10 +27,6 @@ object EezoPlugin extends AutoPlugin {
 
   object autoImport {
 
-    // `@transient` opts the key out of sbt 2's automatic task caching, which refuses a
-    // `java.io.File` result and asks for one of its virtual file types instead. sbt 1 has no such
-    // caching and ignores the annotation, so one annotation serves both axes. Caching is not lost:
-    // `FileFunction.cached` below is the generator's own, and it is the one sbt 1 needs anyway.
     @transient val eezoGenerateRoutes: TaskKey[Seq[File]] =
       taskKey[Seq[File]]("Generates io.eezo.generated.Routes from src/main/scala/app/.")
 
@@ -196,11 +192,6 @@ object EezoPlugin extends AutoPlugin {
   ) ++ stageSettings
 
   private lazy val stageSettings: Seq[Setting[?]] = Seq(
-    // The staged layout is the whole deployment contract: lib/ holds every runtime jar (this
-    // project's own classes via packageBin, so directory classpath entries are not shipped raw),
-    // db/ holds the committed migrations (present even when empty, so the Dockerfile's COPY never
-    // fails), and the Dockerfile is regenerated every time — it lives in target/, is never
-    // user-edited, and `Deploy.dockerfile`'s comment says why its shape is what it is.
     eezoStage := {
       val log   = streams.value.log
       val stage = Deploy.stageDirectory(baseDirectory.value)
@@ -263,12 +254,6 @@ object EezoPlugin extends AutoPlugin {
       unit((Compile / run).toTask((command +: args).mkString(" ", " ", "")))
     }
 
-  /** The forward's result, discarded through `dependsOn`.
-    *
-    * On sbt 1 `run` yields `Unit` and this is redundant; on sbt 2 it yields a union type that a
-    * `TaskKey[Unit]` cannot hold. `dependsOn` takes the dependency existentially on both axes, so
-    * sequencing through it instead of `.value` is the one spelling the shared source can use.
-    */
   private def unit[A](fwd: Def.Initialize[Task[A]]): Def.Initialize[Task[Unit]] =
     Def.task(()).dependsOn(fwd)
 
