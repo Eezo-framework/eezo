@@ -8,10 +8,6 @@ import java.util.concurrent.TimeUnit
 
 import scala.concurrent.duration.*
 
-/** The dev loop's secret: one per sbt session, handed to every forked child unless sbt's own
-  * environment already names one; and the values the console took, handed to every fork after. The
-  * fork itself needs a real JVM and a port, and is exercised by hand instead.
-  */
 class DevProcessSuite extends munit.FunSuite {
 
   test("an EEZO_SECRET already in sbt's environment wins, and the child inherits it") {
@@ -189,6 +185,34 @@ class DevProcessSuite extends munit.FunSuite {
         line => said += line
       )
       assertEquals(said.result(), List(s"eezo dev: started $sleeper"))
+    }
+  }
+
+  test("stop ends the running application and says so") {
+    killed {
+      started(sleeper)
+      val said = List.newBuilder[String]
+      DevProcess.stop(log = line => said += line)
+      assert(!DevProcess.alive)
+      assertEquals(said.result(), List("eezo dev: stopped"))
+    }
+  }
+
+  test("a quiet stop ends the running application and says nothing") {
+    killed {
+      started(sleeper)
+      val said = List.newBuilder[String]
+      DevProcess.stop(quiet = true, log = line => said += line)
+      assert(!DevProcess.alive)
+      assertEquals(said.result(), List.empty[String])
+    }
+  }
+
+  test("stop with no running application says nothing") {
+    killed {
+      val said = List.newBuilder[String]
+      DevProcess.stop(log = line => said += line)
+      assertEquals(said.result(), List.empty[String])
     }
   }
 }
