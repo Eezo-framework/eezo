@@ -111,7 +111,7 @@ jobs:
       - name: Test
         run: sbt --server -batch +testFull
 
-      # The sbt 2 row of docs/reference/sbt-plugin.md, pinned. `scriptedSbt2` publishes `sbt-eezo`
+      # The sbt 2 row of docs/reference/sbt-plugin.md, pinned. `scriptedAtFloor` publishes `sbt-eezo`
       # on the sbt 2 axis and loads it with `enablePlugins(EezoPlugin)` in a real sbt 2.0.6
       # project, the test under modules/sbt-plugin/src/sbt-test. Compiling the axis and running its
       # suite load nothing into sbt, so neither can see TASTy that sbt's own Scala cannot read: the
@@ -122,7 +122,7 @@ jobs:
       # 2 of this build and so only ever sees the sbt 2 axis. Nothing loads the 2.12 axis into an
       # sbt 1: the steps above compile it and run its suite, and that is all.
       - name: Load the plugin in sbt 2
-        run: sbt --server -batch scriptedSbt2
+        run: sbt --server -batch scriptedAtFloor
 
       # The walking skeletons, built the way a user builds one: eezo published to the local ivy
       # cache, and a separate sbt build that enables the plugin and compiles what it generates.

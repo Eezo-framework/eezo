@@ -10,7 +10,7 @@
 #   prose      bin/prose-check                   no dash characters in docs and scaladoc
 #   compile    sbt +compile Test/compile         the plugin is cross built for sbt 1 and sbt 2
 #   test       sbt +testFull                     every module suite, none from the cache
-#   plugin     sbt scriptedSbt2                  sbt-eezo built for sbt 2 loads in a real sbt 2.0.6
+#   plugin     sbt scriptedAtFloor                  sbt-eezo built for sbt 2 loads in a real sbt 2.0.6
 #   examples   sbt publishLocalForExample, then the examples build's format check and suites,
 #              then `eezoDev --once` on hello, the dev loop without a terminal
 #   site       sbt unidoc, then the site build's own suites
@@ -173,7 +173,7 @@ port_squatters
 step test     "$ROOT" sbt --server -batch +testFull
 
 acquire "$EXAMPLES_LOCK" examples
-step plugin   "$ROOT" sbt --server -batch scriptedSbt2
+step plugin   "$ROOT" sbt --server -batch scriptedAtFloor
 step examples "$ROOT" sbt --server -batch publishLocalForExample
 step examples "$ROOT/examples" sbt --server -batch scalafmtCheckAll testFull "project hello" "eezoDev --once"
 release "$EXAMPLES_LOCK"

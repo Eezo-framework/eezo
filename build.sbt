@@ -206,15 +206,14 @@ lazy val eezo = (project in file("modules/eezo"))
 lazy val tailwindVersion = "4.3.3"
 
 // The sbt plugin that generates the route table. It is published as `sbt-eezo` because sbt
-// plugins are named that way, and it is cross built for sbt 1 and sbt 2 from one source. See
-// `docs/adr/0002-sbt-eezo-is-cross-built-for-sbt-1-and-sbt-2.md` for why.
+// plugins are named that way, and it is built for sbt 2 alone, from the floor in `Toolchain` on.
 lazy val sbtEezo = (project in file("modules/sbt-plugin"))
   .enablePlugins(SbtPlugin)
   .settings(
     name := "sbt-eezo",
     pomFacts,
-    // `tailwindVersion` above, written into the plugin as a source so that both axes compile it
-    // like any other and no resource lookup happens at task time.
+    // `tailwindVersion` above, written into the plugin as a source so that it is compiled like
+    // any other and no resource lookup happens at task time.
     Compile / sourceGenerators += Def.task {
       val file = (Compile / sourceManaged).value / "io" / "eezo" / "sbt" / "TailwindVersion.scala"
       val text =
@@ -228,64 +227,43 @@ lazy val sbtEezo = (project in file("modules/sbt-plugin"))
       if (!file.exists || IO.read(file) != text) IO.write(file, text)
       Seq(file)
     }.taskValue,
-    // The build level Scala 3.9.0 cannot build an sbt 1 plugin, so a plain `sbt compile`
-    // would fail. Nor can it build an sbt 2 plugin: it writes TASTy 28.9, and the sbt 2 of the
-    // floor compiles `build.sbt` with a Scala 3.8.4 that reads up to 28.8, so the build would not
-    // load. Each axis takes the Scala version of the sbt it targets, see `Toolchain`.
-    scalaVersion       := Toolchain.PluginScalaVersion,
-    crossScalaVersions := Seq(Toolchain.PluginScalaVersion, Toolchain.Sbt2PluginScalaVersion),
-    // Both compilers get a stated bytecode target on both axes, so that no half of a published jar
-    // inherits one from whatever JDK happened to launch the build. The floors are sbt's own, Java 8
-    // for sbt 1 and JDK 17 for sbt 2, not eezo's.
-    scalacOptions := {
-      val common = Seq("-deprecation", "-feature", "-unchecked")
-      scalaBinaryVersion.value match {
-        // No `-Ywarn-value-discard` here: it rejects the `expr: Unit` ascription that
-        // DevProcess.scala uses to satisfy the Scala 3 value discard check, so value discard is
-        // checked on the Scala 3 axis only.
-        case "2.12" =>
-          common ++ Seq("-Xsource:3", "-release:8", "-Xfatal-warnings", "-Ywarn-unused")
-        // 3.8.4 already defaults to 17; stated so a compiler upgrade cannot move it in silence.
-        case _ => common ++ Seq("-release:17", "-Werror", "-Wunused:all", "-Wvalue-discard")
-      }
-    },
-    // `-Xlint:-options` is sbt 1 only: JDK 26 javac calls source and target 8 obsolete,
-    // and 8 must stay.
-    javacOptions := {
-      scalaBinaryVersion.value match {
-        case "2.12" => Seq("--release", "8", "-Xlint:-options")
-        case _      => Seq("--release", "17")
-      }
-    },
+    // The plugin takes the Scala version of the sbt it targets and not the one of the build, see
+    // `Toolchain.PluginScalaVersion`.
+    scalaVersion := Toolchain.PluginScalaVersion,
+    // Both compilers get a stated bytecode target, so that the published jar does not inherit one
+    // from whatever JDK happened to launch the build. The floor is sbt's own, JDK 17, not eezo's.
+    scalacOptions := Seq(
+      "-deprecation",
+      "-feature",
+      "-unchecked",
+      "-release:17",
+      "-Werror",
+      "-Wunused:all",
+      "-Wvalue-discard"
+    ),
+    javacOptions := Seq("--release", "17"),
     // munit, because `commonSettings` is not inherited here.
     libraryDependencies += munit,
-    pluginCrossBuild / sbtVersion := {
-      scalaBinaryVersion.value match {
-        case "2.12" => Toolchain.Sbt1Floor
-        case _      => Toolchain.Sbt2Version
-      }
-    },
+    pluginCrossBuild / sbtVersion := Toolchain.SbtFloor,
     // The tests under `src/sbt-test`, which load the plugin in a real sbt. `scripted` starts the sbt
-    // of `pluginCrossBuild / sbtVersion`, so on the sbt 2 axis it is `Toolchain.Sbt2Version`, the
-    // floor the docs promise, and the test cannot drift from it. It does not publish the plugin
-    // itself, so that is made a dependency, and the test finds it by this version.
+    // of `pluginCrossBuild / sbtVersion`, which is `Toolchain.SbtFloor`, the floor the docs promise,
+    // and the test cannot drift from it. It does not publish the plugin itself, so that is made a
+    // dependency, and the test finds it by this version.
     scriptedLaunchOpts ++= Seq(s"-Dplugin.version=${version.value}"),
     scriptedDependencies := scriptedDependencies.dependsOn(publishLocal).value
   )
 
-// The pin for the sbt 2 row of `docs/reference/sbt-plugin.md`: the plugin built on the sbt 2 axis,
-// loaded with `enablePlugins(EezoPlugin)` in a real sbt 2. Compiling that axis and running its
-// suite load nothing into sbt, so neither goes red when the axis writes TASTy that sbt's own Scala
-// cannot read, and this does. The Scala version comes from `Toolchain` so that the gate and CI,
-// which both run this alias, never state it a second time.
-addCommandAlias("scriptedSbt2", s";++ ${Toolchain.Sbt2PluginScalaVersion};sbtEezo/scripted")
+// The pin for the sbt floor of `docs/reference/sbt-plugin.md`: the plugin, loaded with
+// `enablePlugins(EezoPlugin)` in a real sbt of `Toolchain.SbtFloor`. Compiling the plugin and
+// running its suite load nothing into sbt, so neither goes red when the plugin writes TASTy that
+// the Scala of that sbt cannot read, and this does. The gate and CI both run this alias.
+addCommandAlias("scriptedAtFloor", "sbtEezo/scripted")
 
 // The root has no sources today, but it still carries commonSettings. Without it, any file
 // dropped at the repo root would compile against whatever JVM launched sbt instead of the
 // floor, which is the exact failure issue 38 calls Not negotiable downwards.
 lazy val root = (project in file("."))
-  // `sbtEezo` is aggregated so that `ci-release`'s `+publishSigned` reaches it. See
-  // `docs/adr/0002-sbt-eezo-is-cross-built-for-sbt-1-and-sbt-2.md`.
+  // `sbtEezo` is aggregated so that `ci-release`'s `+publishSigned` reaches it.
   .aggregate(core, config, http, db, live, auth, testkit, eezo, eezoUpickle, sbtEezo)
   .enablePlugins(ScalaUnidocPlugin)
   .settings(commonSettings)
@@ -297,7 +275,7 @@ lazy val root = (project in file("."))
     publish / skip := true,
     // The API reference: one scaladoc over the published Scala 3 modules, written to
     // `target/unidoc`, which `site/` copies into its jar and serves under `/api`. The sbt plugin
-    // is a 2.12 cross build and the demo is not an API, so neither is documented here.
+    // is a build tool and the demo is not an API, so neither is documented here.
     ScalaUnidoc / unidoc / unidocProjectFilter := inProjects(
       core,
       config,
@@ -354,10 +332,7 @@ lazy val recordsLocalVersion: Setting[?] = writeLocalVersion := Def.uncached {
   destination
 }
 
-// `+publishLocal`, because the examples build runs on sbt 2 and resolves the sbt 2 axis of the
-// plugin, which only the cross publishes. The framework modules have one Scala version and are
-// published once either way.
-addCommandAlias("publishLocalForExample", ";+publishLocal;root/writeLocalVersion")
+addCommandAlias("publishLocalForExample", ";publishLocal;root/writeLocalVersion")
 
 // The demo app: a real model, a real schema, and the `eezo db` CLI driving them. The
 // framework's own correctness lives in `db`'s test suite, not here.
