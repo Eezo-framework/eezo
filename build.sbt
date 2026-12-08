@@ -9,20 +9,20 @@ inThisBuild(
     organization  := "io.eezo",
     scalaVersion  := Toolchain.ScalaVersion,
     versionScheme := Some("early-semver"),
-    homepage      := Some(url("https://eezo.io")),
-    licenses      := List("MIT" -> url("https://opensource.org/licenses/MIT")),
+    homepage      := Some(uri("https://eezo.io")),
+    licenses      := List("MIT" -> uri("https://opensource.org/licenses/MIT")),
     developers    := List(
       Developer(
         "rcardin",
         "Riccardo Cardin",
         "riccardo DOT cardin AT gmail.com",
-        url("https://github.com/rcardin")
+        uri("https://github.com/rcardin")
       ),
       Developer(
         "daniel-ciocirlan",
         "Daniel Ciocîrlan",
         "",
-        url("https://github.com/daniel-ciocirlan")
+        uri("https://github.com/daniel-ciocirlan")
       )
     )
   )
