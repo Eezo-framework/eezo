@@ -6,6 +6,7 @@ import java.util.logging.LogRecord
 import java.util.logging.Logger
 
 import io.eezo.core.Id
+import io.eezo.core.RequestId
 import io.eezo.core.html.*
 
 /** The one frame every HTML reply comes back in, driven through a booted server, because the frame
@@ -49,7 +50,7 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
     var lines   = Vector.empty[String]
     val handler = new LogHandler {
       override def publish(record: LogRecord): Unit =
-        if (record.getLevel == level && record.getMessage.endsWith(s" $path"))
+        if (record.getLevel == level && record.getMessage.split(' ').contains(path))
           synchronized { lines :+= record.getMessage }
       override def flush(): Unit = ()
       override def close(): Unit = ()
@@ -162,7 +163,8 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
     val routes = table(page("/broken-frame")(_ => Response.Ok(p("x"))))
     val logged = logging(Level.SEVERE, "/broken-frame") {
       serving(routes, layout = failing) { (_, port) =>
-        val response = get(port, "/broken-frame")
+        val response =
+          send(port, "GET", "/broken-frame", None, Seq(RequestId.Header -> "broken-frame-1"))
         assertEquals(response.statusCode(), 500)
         assertEquals(
           response.body(),
@@ -174,7 +176,7 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
         )
       }
     }
-    assertEquals(logged, Vector("500 on /broken-frame"))
+    assertEquals(logged, Vector("500 on /broken-frame request_id=broken-frame-1"))
   }
 
   test("a request that cannot be read is answered in the plain frame, whatever the layout") {

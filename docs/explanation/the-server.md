@@ -84,9 +84,101 @@ Under `/eezo`, on every eezo server:
 eezo logs through the JDK's `System.Logger`. Jetty and HikariCP log through SLF4J, and the
 http and db artifacts each bring `slf4j-jdk14` so those lines land in `java.util.logging` too.
 One backend, one format on stderr, nothing configured. The loggers are `io.eezo.http`,
-`io.eezo.db` and `io.eezo.live`, beside `org.eclipse.jetty` and `com.zaxxer.hikari`.
-[Using Logback](../how-to/use-logback.md) is the swap, and it's two build lines that have to
-go together.
+`io.eezo.http.access`, `io.eezo.db` and `io.eezo.live`, beside `org.eclipse.jetty` and
+`com.zaxxer.hikari`. [Using Logback](../how-to/use-logback.md) is the swap, and it's two build
+lines that have to go together.
+
+### The request id
+
+Every request gets an id. eezo keeps the caller's `X-Request-Id` if it's 1 to 128 ASCII letters,
+digits, dots, underscores, colons or hyphens, so an id from a load balancer carries through.
+Anything else is replaced, since it could forge a log line or bloat it, and a request without one
+gets a random UUID.
+
+Every response eezo writes sends the id back in `X-Request-Id`, exactly once, error pages
+included: those are what people quote when they report a problem. A handler can't override it,
+because the access log line and the line for a server fault name eezo's id, and a different id on
+the response would not find them. Jetty's own error page, for a response that can't be sent as
+written, carries it too. The line eezo logs for a server fault ends in the
+same `request_id=`, so an id quoted from an error page finds the stack trace. The warning Jetty logs
+for a 500 of its own doesn't name it; the access line does.
+
+`RequestId.current` gives the id to any code on the request's thread, a query several calls
+below a handler included, without passing it down. It lives in a `ScopedValue`, which only the
+request's thread sees, and the forks of a `StructuredTaskScope` opened on it. Every other thread
+gets `None`, a live page's and one the request starts itself included.
+
+### The access log
+
+Each answered request leaves one line on `io.eezo.http.access`, at `INFO`, once Jetty reports the
+exchange complete:
+
+```
+method=GET path=/posts/42 route=/posts/:id status=200 bytes=1834 duration_ms=12.031 request_id=3fa85f64-5717-4562-b3fc-2c963f66afa6
+```
+
+The line is the log record's message, in logfmt. `java.util.logging`'s default format prints
+every record over two lines; this system property keeps each on one, with time, level and logger
+in front (quoted for a shell):
+
+```
+'-Djava.util.logging.SimpleFormatter.format=%1$tFT%1$tT.%1$tL %4$s %3$s %5$s%6$s%n'
+```
+
+With Logback, `%msg%n` prints the message alone.
+
+The fields keep short names. Each maps to an OpenTelemetry semantic convention, for a pipeline
+that wants the long ones:
+
+| Field | OpenTelemetry |
+|---|---|
+| `method` | `http.request.method` |
+| `path` | `url.path` |
+| `route` | `http.route` |
+| `status` | `http.response.status_code` |
+| `bytes` | `http.response.body.size` |
+| `duration_ms` | `http.server.request.duration` metric, in seconds |
+| `request_id` | `http.response.header.x-request-id`, if headers are kept |
+| `failure` | `error.type` |
+
+Three of them hold something other than their convention does, so a pipeline that only renames the
+fields carries the difference along. `method` is the method the route matched with: `PUT` for a
+form that overrides its `POST`, and a method OpenTelemetry doesn't know, such as `BREW`, as it
+came. `http.request.method` is the method on the request line, and `_OTHER` for one it doesn't
+know, with the original in `http.request.method_original`. `path` is Jetty's canonical form, which
+can differ from the path on the request line: `/posts/%34%32` logs as `/posts/42`. `failure` is the
+exception's short class name, where `error.type` asks for the full one.
+
+The field names are stable. A new field is added at the end of the line, and the order of the
+others never changes.
+
+`route` is the pattern that matched, so lines group by route. A request no route answered has
+none: a 404, the health check, or a request refused before routing. The path is Jetty's canonical
+form without the query string, where tokens and personal data usually ride: `/posts/%34%32` logs
+as `/posts/42`, and `%20` stays escaped. A value with a space, quote or line break is quoted, so a
+caller can't forge a line.
+
+The numbers are what Jetty actually sent. `bytes` is the body bytes, so `HEAD`, `204` and `304`
+count none, and a response Jetty replaced with its own error page counts that page. `duration_ms`
+runs from the request's first byte to the end of the server's write, so a slow client reading a
+large page shows in it. A failed write, such as a client leaving mid response, gets `failure=`
+with the exception's class name and no `bytes`, because Jetty's count would claim the whole body
+went out. Numbers are ASCII digits in every locale.
+
+Sent means written to the connection, not read by the client. After a `413` for a large upload,
+Jetty closes the connection with the rest of the body unread. The server's system can then reset
+the connection, and a reset can discard the `413` before the client reads it. The line still says
+it was sent.
+
+A WebSocket upgrade is logged when its handshake response goes out: `101` with `bytes=0`, or the
+refusal, or `failure=` if the client gave up first. The open socket leaves no line.
+
+Every request eezo answers is logged, `GET /eezo/health` and the dev server's included, so a
+platform's health checks show up in the log, every 15 seconds per machine on Fly. A request Jetty
+rejects before eezo sees it, like a path with a control character, gets Jetty's 400 with no id
+and leaves no line.
+
+To turn the log off, set `io.eezo.http.access.level = OFF` in the logging configuration.
 
 ## Where to go next
 
