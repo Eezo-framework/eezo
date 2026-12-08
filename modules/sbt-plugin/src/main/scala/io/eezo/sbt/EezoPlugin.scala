@@ -339,17 +339,28 @@ object EezoPlugin extends AutoPlugin {
     resolved.organization == "io.eezo" &&
       (resolved.name == "eezo-db" || resolved.name.startsWith("eezo-db_"))
 
+  private[sbt] def appRoot(sourceRoot: File): File = sourceRoot / "app"
+
+  private[sbt] def routesFile(sourceManaged: File): File =
+    sourceManaged / "io" / "eezo" / "generated" / "Routes.scala"
+
+  private[sbt] def scalaSources(directory: File): Set[File] = (directory ** "*.scala").get().toSet
+
+  private[sbt] def routesStamp(cacheDirectory: File): File = cacheDirectory / "eezo-routes.version"
+
+  private[sbt] def routesCache(cacheDirectory: File): File = cacheDirectory / "eezo-routes"
+
   private def generate: Def.Initialize[Task[Seq[File]]] = Def.task {
     val log         = streams.value.log
     val sourceRoot  = (Compile / scalaSource).value
-    val appRoot     = sourceRoot / "app"
-    val destination = (Compile / sourceManaged).value / "io" / "eezo" / "generated" / "Routes.scala"
-    val appInputs   = (appRoot ** "*.scala").get().toSet
+    val appRoot     = EezoPlugin.appRoot(sourceRoot)
+    val destination = routesFile((Compile / sourceManaged).value)
+    val appInputs   = scalaSources(appRoot)
     // Everything outside `app/` is where models live, and a new one has to reach the table, so the
     // whole source tree is hashed rather than `app/` alone. The cost is a rescan when any source
     // changes, which `writeIfChanged` below absorbs: a rescan that finds nothing new leaves the
     // generated file alone and does not invalidate the compile that follows it.
-    val modelInputs = ((sourceRoot ** "*.scala").get().toSet -- appInputs)
+    val modelInputs = scalaSources(sourceRoot) -- appInputs
 
     // Reading a resolution task from a source generator does not risk a cycle here: `update`
     // depends on `libraryDependencies` and `projectDependencies`, never on `Compile / sources`, so
@@ -401,12 +412,12 @@ object EezoPlugin extends AutoPlugin {
     // The declaration also has to be one the compiler sees; `authDeclared` below says which are.
     val authDeclared = EezoPlugin.authDeclared(libraryDependencies.value)
 
-    val stamp = streams.value.cacheDirectory / "eezo-routes.version"
+    val stamp = routesStamp(streams.value.cacheDirectory)
     IO.write(stamp, witness(dbOnClasspath, authDeclared))
     val inputs = appInputs ++ modelInputs + stamp
 
     val cached = FileFunction.cached(
-      streams.value.cacheDirectory / "eezo-routes",
+      routesCache(streams.value.cacheDirectory),
       FilesInfo.hash,
       FilesInfo.hash
     ) { (changed: Set[File]) =>

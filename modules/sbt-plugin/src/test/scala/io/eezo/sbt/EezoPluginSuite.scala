@@ -250,4 +250,49 @@ class EezoPluginSuite extends munit.FunSuite {
     )
     assert(!EezoPlugin.dbOnClasspath(resolved("compile-internal" -> upickle)))
   }
+
+  private def file(first: String, more: String*): java.io.File =
+    java.nio.file.Paths.get(first, more*).toFile
+
+  test("the routes written by hand are read from the app directory of the Scala sources") {
+    assertEquals(
+      EezoPlugin.appRoot(file("shop", "src", "main", "scala")),
+      file("shop", "src", "main", "scala", "app")
+    )
+  }
+
+  test("the route table is written as io/eezo/generated/Routes.scala under the managed sources") {
+    assertEquals(
+      EezoPlugin.routesFile(file("shop", "target", "src_managed", "main")),
+      file("shop", "target", "src_managed", "main", "io", "eezo", "generated", "Routes.scala")
+    )
+  }
+
+  test("the stamp of the route table and the cache of its generator have their own names") {
+    assertEquals(
+      EezoPlugin.routesStamp(file("streams", "cache")),
+      file("streams", "cache", "eezo-routes.version")
+    )
+    assertEquals(
+      EezoPlugin.routesCache(file("streams", "cache")),
+      file("streams", "cache", "eezo-routes")
+    )
+  }
+
+  test("the sources the generator reads are the Scala files at every depth, and no other file") {
+    val root = java.nio.file.Files.createTempDirectory("eezo-plugin-suite")
+    def written(relative: String): java.io.File = {
+      val path = root.resolve(relative)
+      java.nio.file.Files.createDirectories(path.getParent)
+      java.nio.file.Files.write(path, Array.emptyByteArray).toFile
+    }
+    try {
+      val model = written("Book.scala")
+      val page  = written("app/books/_id/Show.scala")
+      written("app/books/notes.txt")
+      written("app/books/Show.java")
+      assertEquals(EezoPlugin.scalaSources(root.toFile), Set(model, page))
+      assertEquals(EezoPlugin.scalaSources(new java.io.File(root.toFile, "app")), Set(page))
+    } finally sbt.io.IO.delete(root.toFile)
+  }
 }
