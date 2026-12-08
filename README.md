@@ -308,10 +308,14 @@ Issues and pull requests are welcome at
 runs:
 
 ```bash
-sbt scalafmtCheckAll scalafmtSbtCheck   # one formatter, one configuration
-sbt +compile Test/compile               # the plugin is built for sbt 1 and sbt 2
-sbt +test
+sbt --server -batch scalafmtCheckAll scalafmtSbtCheck   # one formatter, one configuration
+sbt --server -batch +compile Test/compile               # the plugin is built for sbt 1 and sbt 2
+sbt --server -batch +testFull                           # every suite, none from sbt's cache
 ```
+
+The build runs on sbt 2, where a plain `sbt` is a thin client: it joins its arguments into one
+command and leaves a server running. `--server -batch` makes each line one sbt that reads each
+argument as one command and exits.
 
 The `db` suite starts a real Postgres through testcontainers, so it needs a Docker daemon.
 `sbt check` runs the regression half of that suite, and `sbt backlog` runs the tests that

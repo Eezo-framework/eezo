@@ -67,7 +67,8 @@ The port is `EezoApp`'s default, 8080, and `Main.scala` does not override it, so
 listens there. Stripe cannot reach localhost on its own: the Stripe CLI forwards test events with
 `stripe listen --forward-to localhost:8080/webhooks/stripe` and prints the `whsec_...` secret to
 export. The `sbt` commands below run in `examples/`, except the one that publishes eezo locally,
-and `-batch` on any of them keeps sbt from waiting on a prompt nobody will answer.
+and `--server -batch` on any of them runs it in an sbt of its own, which waits on no prompt and
+leaves no sbt server behind.
 
 ```bash
 docker run -d --name eezo-pg -p 5442:5432 \
@@ -96,7 +97,7 @@ The server needs the session key as well:
 
 ```bash
 export EEZO_SECRET=$(openssl rand -base64 32)   # or leave it out and sign in again after a restart
-sbt -batch shop/run             # http://localhost:8080
+sbt --server -batch shop/run    # http://localhost:8080
 ```
 
 `sbt shop/test` runs the shop's own suite against a Postgres of its own, started through Docker.
