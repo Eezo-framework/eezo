@@ -166,8 +166,9 @@ built on sbt 2.1 does not load on sbt 2.0.x. The gate loads the plugin in sbt 2.
 row. The plugin's bytecode target is Java 17, which is the floor of sbt 2. It is not related to
 the JDK that the application needs.
 
-eezo 0.4.2 is the last release that supports sbt 1. It works on sbt 1.5.8 or newer and on sbt
-2.0.6 or newer.
+eezo 0.4.2 is the last release that supports sbt 1. It works on sbt 1.5.8 or newer. The plugin
+of eezo 0.4.2 also loads on sbt 2.0.6 or newer, but `eezo build` and `eezo deploy` of eezo 0.4.2
+do not work on sbt 2. Do not use eezo 0.4.2 on sbt 2.
 
 ### What changes on sbt 2
 
@@ -179,16 +180,38 @@ eezo 0.4.2 is the last release that supports sbt 1. It works on sbt 1.5.8 or new
 
 ### Move an application to sbt 2.1
 
-Do this procedure for an application on sbt 1 or on sbt 2.0.x, before you take an eezo release
-newer than 0.4.2. `eezo upgrade` does not change `project/build.properties`.
+An application on sbt 1 or on sbt 2.0.x must move to sbt 2.1 when it takes an eezo release newer
+than 0.4.2. The move to sbt 2.1 and the move to the new eezo release are one change. Do not move
+an application to sbt 2 and keep eezo 0.4.2.
+
+`eezo upgrade` does the two moves:
+
+1. Go to the directory of the application.
+2. Run `eezo upgrade`.
+3. If `project/plugins.sbt` adds sbt plugins other than `sbt-eezo`, set each plugin to a version
+   that supports sbt 2.
+4. Run `eezo routes`.
+5. Make sure that the build loads and the command prints the routes.
+
+`eezo upgrade` sets the eezo version in `build.sbt` and in `project/plugins.sbt`. Then it reads
+the `sbt.version` line in `project/build.properties`. If the application is on sbt 1 or on sbt
+2.0.x, the command sets that line to the sbt version of the eezo release. The command prints one
+line for each file that it changes. The line for `project/build.properties` gives the old sbt
+version and the reason. The command does not lower an `sbt.version`. The command does not change
+an application that is on sbt 2.1 or later. The command does not change other sbt plugins.
+
+If you do not use the `eezo` command line, do this procedure:
 
 1. Open `project/build.properties`.
 2. Set the `sbt.version` line to `sbt.version=2.1.2`, or to a later sbt 2 version.
 3. Open `project/plugins.sbt`.
-4. If the file adds sbt plugins other than `sbt-eezo`, set each plugin to a version that
+4. Set the version of `sbt-eezo` to the new eezo release.
+5. If the file adds sbt plugins other than `sbt-eezo`, set each plugin to a version that
    supports sbt 2.
-5. Run `sbt --server -batch compile`.
-6. Make sure that the build loads and the application compiles.
+6. Open `build.sbt`.
+7. Set the version of each `io.eezo` dependency to the same eezo release.
+8. Run `sbt --server -batch compile`.
+9. Make sure that the build loads and the application compiles.
 
 ## Related
 

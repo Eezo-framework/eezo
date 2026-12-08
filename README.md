@@ -77,8 +77,8 @@ Deploying is done with `eezo deploy` on Fly.io.
 
 - **JDK 25 or newer.** Eezo needs virtual threads to not be pinned on `synchronized`.
 - **Scala 3.9.**
-- **sbt 2.1 or newer.** The plugin does not support sbt 1. An application on sbt 1 or on sbt 2.0
-  must [move to sbt 2.1](docs/reference/sbt-plugin.md).
+- **sbt 2.1 or newer.** The plugin does not support sbt 1. For an application on sbt 1 or on
+  sbt 2.0, `eezo upgrade` does [the move to sbt 2.1](docs/reference/sbt-plugin.md).
 - **Postgres**, for an application with a database layer. The default connection is a local
   Postgres. One of the few Eezo configurations is for [the database](docs/how-to/configure-the-database.md).
 
