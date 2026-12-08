@@ -96,15 +96,22 @@ spin_stop() {
 }
 trap spin_stop EXIT
 
+# `--server` on every call: in an sbt 2 project a plain `sbt` is a thin client. It starts a server
+# for the build directory and leaves it alive, over a gigabyte that outlives the command, and
+# the level flag does not quiet it, so its own lines land on stdout: "[info] server was not
+# detected. starting an instance" first and "[success] elapsed" last. `--server` makes the call
+# one JVM that honours the level, reads each argument as one command and exits, which is what
+# sbt 1 always did; an sbt 1 project takes the flag and behaves as before.
 sbt_at() { # <level flag> <sbt args...>: sbt with its own JVM's warnings off, at the given level
   SBT_OPTS="${SBT_OPTS:-} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow" \
-    sbt "$1" -batch "${@:2}"
+    sbt --server "$1" -batch "${@:2}"
 }
 
 # At -error sbt itself prints nothing but a build error, so the stream is the application's. No
-# format as well: under CI (the CI variable set, as GitHub Actions sets it) sbt 1.13 writes the
-# clear to end of screen escape, ESC[0J, on stdout when it exits, at every log level, and the
-# deploy preflight, which parses that stream, took it for one more line.
+# format as well: under CI (the CI variable set, as GitHub Actions sets it) sbt writes the clear
+# to end of screen escape, ESC[0J, on stdout when it exits, at every log level, and the deploy
+# preflight, which parses that stream, took it for one more line. sbt 1.13 does it under CI, and
+# the thin client of sbt 2 with or without it.
 sbt_cmd() { sbt_at -error -Dsbt.log.noformat=true "$@"; }
 
 # Runs a command under the spinner, streams captured separately (stdout must stay machine-pure),
@@ -136,8 +143,9 @@ replay_captured() { # <stdout filter regex, or '' for none>
 
 # The three "[error] Nonzero exit code" lines sbt prints when the app exits 1: that exit code is
 # the command's *answer* (drift, refusal — design/cli.md), not a failure of the build, so they are
-# dropped; the app's code is still this script's code.
-SBT_NOISE='^\[error\] ([Nn]onzero exit code returned from runner|\([^)]*[Rr]un\) [Nn]onzero exit code|Total time:)'
+# dropped; the app's code is still this script's code. The third line is "Total time:" from sbt 1
+# and "elapsed time:" from sbt 2.
+SBT_NOISE='^\[error\] ([Nn]onzero exit code returned from runner|\([^)]*[Rr]un\) [Nn]onzero exit code|Total time:|elapsed time:)'
 
 # A forwarded command, spun: sbt works silently behind the wheel, then the app's own output lands
 # exactly as it was written, streams intact.
@@ -212,8 +220,8 @@ dev() { # [--no-tui | --json]
     shift
   done
   if pinned_since "$DEV_CONSOLE_SINCE"; then
-    # `--server`: on an sbt 2 project the sbt script runs a thin client by default, and the
-    # console must run in the process that owns this terminal.
+    # `--server`, as in sbt_at: on an sbt 2 project the sbt script runs a thin client by default,
+    # and the console must run in the process that owns this terminal.
     SBT_OPTS="${SBT_OPTS:-} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Dsbt.supershell=false" \
       exec sbt --server -error "$command"
   fi
@@ -604,15 +612,24 @@ MSG
 
   config_preflight
 
-  local staged=0
-  run_captured "staging the application" sbt_cmd eezoStage || staged=$?
+  # The stage directory is asked of sbt, not assumed. `eezoStage` puts it under sbt's `target`,
+  # which is target/ in an sbt 1 project and target/out/jvm/scala-<version>/<name>/ in an sbt 2
+  # one. `print eezoStage` runs the task and writes its value, the directory, as the last line of
+  # stdout, on both. That line is taken off the stream; what else the build printed is replayed.
+  local staged=0 stage=""
+  run_captured "staging the application" sbt_cmd "print eezoStage" || staged=$?
+  if [ "$staged" -eq 0 ]; then
+    stage="$(tail -n 1 "$CAPTURED_OUT")"
+    sed '$d' "$CAPTURED_OUT" > "$CAPTURED_OUT.rest"
+    mv "$CAPTURED_OUT.rest" "$CAPTURED_OUT"
+  fi
   replay_captured ''
   [ "$staged" -eq 0 ] || {
     echo "✗ build failed; deployment was not attempted" >&2
     exit 1
   }
-  [ -f target/eezo/stage/Dockerfile ] || {
-    echo "✗ staging produced no Dockerfile at target/eezo/stage" >&2
+  [ -n "$stage" ] && [ -f "$stage/Dockerfile" ] || {
+    echo "✗ staging produced no Dockerfile at ${stage:-a directory sbt did not name}" >&2
     exit 1
   }
 
@@ -621,7 +638,7 @@ MSG
   echo "→ deploying to Fly (migrations run before the new version takes traffic)"
   # --config as an absolute path: fly resolves a relative one against the working-directory
   # argument (the stage dir), not against the shell's cwd — found the hard way on first contact.
-  "$FLY" deploy target/eezo/stage --config "$PWD/fly.toml" || {
+  "$FLY" deploy "$stage" --config "$PWD/fly.toml" || {
     {
       echo
       echo "✗ deployment failed; the previously deployed version, if any, is still serving."
