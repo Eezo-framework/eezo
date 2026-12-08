@@ -20,7 +20,7 @@ ADR 0002 rejected "the sbt 2 axis alone" for two reasons: users on sbt 1 would h
 
 ## Consequences
 
-An application on sbt 1 must move its own build to sbt 2.1 or later before it takes the next eezo release. For a scaffolded application, that change is the `sbt.version` line in `project/build.properties`. An application that has other sbt plugins needs the sbt 2 versions of those plugins. An application on sbt 2.0.x must move to sbt 2.1. eezo 0.4.2 continues to work on sbt 1, and its plugin loads on sbt 2.0.6 or newer, but `eezo build` and `eezo deploy` of eezo 0.4.2 do not work on sbt 2. The steps are in [the sbt plugin reference](../reference/sbt-plugin.md).
+An application on sbt 1 must move its own build to sbt 2.1 or later when it takes the next eezo release. The two moves are one change, and `eezo upgrade` does it. For a scaffolded application, the change to the build is the `sbt.version` line in `project/build.properties`. An application that has other sbt plugins needs the sbt 2 versions of those plugins. An application on sbt 2.0.x must move to sbt 2.1. eezo 0.4.2 continues to work on sbt 1, and its plugin loads on sbt 2.0.6 or newer, but `eezo build` and `eezo deploy` of eezo 0.4.2 do not work on sbt 2. The steps are in [the sbt plugin reference](../reference/sbt-plugin.md).
 
 A user on sbt 2 gets three behaviours of sbt 2. The `sbt` command is a thin client that leaves a server running unless `--server` is passed, and eezo's command line passes it. `test` reports an unchanged suite as cached, and `testFull` runs every suite. Build output moves under `target/out/jvm/scala-<version>/<project name>/`. The stage directory stays at `target/eezo/stage`, and `clean` empties it.
 
