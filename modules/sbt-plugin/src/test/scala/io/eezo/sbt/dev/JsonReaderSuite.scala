@@ -82,4 +82,12 @@ class JsonReaderSuite extends munit.FunSuite {
     assert(JsonReader.parse("""{"a":1} trailing""").left.exists(_.contains("end of input")))
     assert(JsonReader.parse("1.5").left.exists(_.contains("integer")))
   }
+
+  test(
+    "no eezo module is on the classpath of the plugin, so the console reads JSON with a reader of its own"
+  ) {
+    Seq("io.eezo.core.internal.Json", "io.eezo.http.Secret", "io.eezo.config.Config").foreach {
+      name => intercept[ClassNotFoundException](Class.forName(name)): Unit
+    }
+  }
 }
