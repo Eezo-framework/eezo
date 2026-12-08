@@ -97,8 +97,9 @@ gets a random UUID.
 
 Every response eezo writes sends the id back in `X-Request-Id`, exactly once, error pages
 included: those are what people quote when they report a problem. A handler can't override it,
-because the request's log lines already name eezo's id. Jetty's own error page, for a response
-that can't be sent as written, carries it too. The line eezo logs for a server fault ends in the
+because the access log line and the line for a server fault name eezo's id, and a different id on
+the response would not find them. Jetty's own error page, for a response that can't be sent as
+written, carries it too. The line eezo logs for a server fault ends in the
 same `request_id=`, so an id quoted from an error page finds the stack trace. The warning Jetty logs
 for a 500 of its own doesn't name it; the access line does.
 
