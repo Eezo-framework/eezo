@@ -240,4 +240,14 @@ class EezoPluginSuite extends munit.FunSuite {
     assert(!EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withName("eezo-dbx_3"))))
     assert(!EezoPlugin.dbOnClasspath(resolved(compiled -> resolvedDb.withName("eezo-http_3"))))
   }
+
+  test("eezo-db among the other modules that the compiler sees is on the classpath") {
+    val upickle = sbt.ModuleID("com.lihaoyi", "upickle_3", "4.0.0")
+    assert(
+      EezoPlugin.dbOnClasspath(
+        resolved("compile-internal" -> upickle, "compile-internal" -> resolvedDb)
+      )
+    )
+    assert(!EezoPlugin.dbOnClasspath(resolved("compile-internal" -> upickle)))
+  }
 }
