@@ -1,6 +1,11 @@
 package io.eezo.sbt
 
+import java.io.File
+
 import scala.util.matching.Regex
+
+import sbt.nio.file.Glob
+import sbt.nio.file.RecursiveGlob
 
 /** One route written by hand under `app/`, as the generator sees it: text, and nothing else.
   *
@@ -54,6 +59,8 @@ final case class ModelCandidate(fqn: String, source: String)
   * the assembled table rather than of any one file, and warn at boot instead.
   */
 object RouteGenerator {
+
+  def watched(scalaSource: File): Glob = Glob(scalaSource, RecursiveGlob / "*.scala")
 
   /** The filename to verb table: the seven REST names, with one departure. A custom name calls a
     * `def` of its own name rather than `index`, so object name equals def name for it too. A custom

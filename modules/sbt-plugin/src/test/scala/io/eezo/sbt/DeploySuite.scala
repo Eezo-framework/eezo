@@ -92,4 +92,94 @@ class DeploySuite extends FunSuite {
       Seq(numbered -> "1-util.jar", first -> "util.jar", second -> "2-util.jar")
     )
   }
+
+  private final class Recorded extends sbt.util.Logger {
+    val lines = scala.collection.mutable.Buffer.empty[(sbt.util.Level.Value, String)]
+
+    def trace(t: => Throwable): Unit                               = ()
+    def success(message: => String): Unit                          = ()
+    def log(level: sbt.util.Level.Value, message: => String): Unit =
+      lines += (level -> message)
+  }
+
+  private def application(name: String): File =
+    Files.createDirectories(root.resolve(name)).toFile
+
+  private def names(directory: File): Set[String] =
+    Option(directory.list()).toSeq.flatten.toSet
+
+  test("the stage holds the jars in lib, the Dockerfile and an empty db, and says what it did") {
+    val base     = application("plain")
+    val library  = jarAt("plain-cache", "eezo_3.jar")
+    val packaged = jarAt("plain-out", "shop_3-0.1.0.jar")
+    val log      = new Recorded
+
+    val stage = Deploy.stage(base, Seq(library), packaged, Some("shop.Main"), "25", log)
+
+    assertEquals(stage, new File(base, "target/eezo/stage"))
+    assertEquals(names(stage), Set("lib", "db", "Dockerfile"))
+    assertEquals(names(new File(stage, "lib")), Set("eezo_3.jar", "shop_3-0.1.0.jar"))
+    assertEquals(names(new File(stage, "db")), Set.empty[String])
+    assertEquals(
+      new String(Files.readAllBytes(new File(stage, "Dockerfile").toPath), "UTF-8"),
+      Deploy.dockerfile("shop.Main", "25")
+    )
+    assertEquals(
+      log.lines.toList,
+      List(sbt.util.Level.Info -> s"eezoStage: 2 jars staged at $stage")
+    )
+  }
+
+  test("the migrations of the application are staged under db, and nothing else of it") {
+    val base     = application("migrated")
+    val packaged = jarAt("migrated-out", "shop_3-0.1.0.jar")
+    Files.createDirectories(base.toPath.resolve("db/migrations"))
+    Files.write(base.toPath.resolve("db/migrations/0001_init.sql"), Array[Byte](1))
+    Files.write(base.toPath.resolve("build.sbt"), Array[Byte](1))
+
+    val stage = Deploy.stage(base, Seq.empty, packaged, Some("Main"), "25", new Recorded)
+
+    assertEquals(names(new File(stage, "db")), Set("migrations"))
+    assertEquals(names(new File(stage, "db/migrations")), Set("0001_init.sql"))
+  }
+
+  test("a stage made again holds nothing of the stage before it") {
+    val base     = application("again")
+    val packaged = jarAt("again-out", "shop_3-0.1.0.jar")
+    val stale    = Files.createDirectories(base.toPath.resolve("target/eezo/stage/lib"))
+    Files.write(stale.resolve("old.jar"), Array[Byte](1))
+
+    val stage = Deploy.stage(base, Seq.empty, packaged, Some("Main"), "25", new Recorded)
+
+    assertEquals(names(new File(stage, "lib")), Set("shop_3-0.1.0.jar"))
+  }
+
+  test("a directory on the classpath is not staged, and the debug log names it") {
+    val base     = application("multi")
+    val packaged = jarAt("multi-out", "shop_3-0.1.0.jar")
+    val classes  = Files.createDirectories(root.resolve("multi-out/classes")).toFile
+    val log      = new Recorded
+
+    val stage = Deploy.stage(base, Seq(classes, packaged), packaged, Some("Main"), "25", log)
+
+    assertEquals(names(new File(stage, "lib")), Set("shop_3-0.1.0.jar"))
+    assertEquals(
+      log.lines.toList.filter(_._1 == sbt.util.Level.Debug),
+      List(sbt.util.Level.Debug -> s"eezoStage: skipping directory classpath entry $classes")
+    )
+    assertEquals(Deploy.skipped(Seq(packaged)), Seq.empty[String])
+  }
+
+  test("an application with no main class is not staged, and the error says what to define") {
+    val base     = application("no-main")
+    val packaged = jarAt("no-main-out", "shop_3-0.1.0.jar")
+    val error    = intercept[RuntimeException] {
+      Deploy.stage(base, Seq.empty, packaged, None, "25", new Recorded)
+    }
+    assertEquals(
+      error.getMessage,
+      "eezoStage: no main class. Define an `object Main extends EezoApp`."
+    )
+    assert(!new File(base, "target/eezo/stage/Dockerfile").exists)
+  }
 }

@@ -61,6 +61,17 @@ private[sbt] object DevProcess {
     */
   private[sbt] val MarkersVar: String = "EEZO_DEV_MARKERS"
 
+  private[sbt] val Building: String = "eezo dev: building"
+
+  private[sbt] val Arguments: Seq[String] = Seq("dev")
+
+  private[sbt] def entry(mainClass: Option[String]): String =
+    mainClass.getOrElse(
+      sys.error(
+        "eezoRestart: no main class. Define an `object Main` extending `EezoApp`, `HttpApp` or `DbApp`."
+      )
+    )
+
   /** Kills the previous application, if any, then forks the next one with its output inherited into
     * sbt's console: the `eezoRestart` task's kernel, for `sbt eezoRestart` by hand.
     *

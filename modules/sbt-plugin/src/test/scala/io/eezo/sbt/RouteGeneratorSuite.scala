@@ -793,4 +793,13 @@ class RouteGeneratorSuite extends munit.FunSuite {
       !clue(RouteGenerator.render(Seq.empty, Seq.empty, dbOnClasspath = true)).contains("storeFor")
     )
   }
+
+  test("the watched sources are the Scala files under the source directory, at any depth") {
+    val source  = java.nio.file.Paths.get("/app/src/main/scala")
+    val watched = RouteGenerator.watched(source.toFile)
+    assert(watched.matches(source.resolve("Main.scala")))
+    assert(watched.matches(source.resolve("app/posts/_id/Show.scala")))
+    assert(!watched.matches(source.resolve("app/posts/notes.txt")))
+    assert(!watched.matches(source.resolve("app/posts")))
+  }
 }

@@ -4,7 +4,6 @@ import sbt._
 import sbt.Keys._
 import sbt.nio.Keys.watchTriggers
 import sbt.nio.file.Glob
-import sbt.nio.file.RecursiveGlob
 import sbt.plugins.JvmPlugin
 
 /** The sbt plugin that puts eezo's generated route table on a project's source path.
@@ -119,7 +118,7 @@ object EezoPlugin extends AutoPlugin {
     // so the caching below is this generator's own job; the trigger is what makes `~compile` react
     // to a new file under `app/` at all.
     Compile / eezoGenerateRoutes / watchTriggers +=
-      Glob((Compile / scalaSource).value, RecursiveGlob / "*.scala"),
+      RouteGenerator.watched((Compile / scalaSource).value),
     // The configuration's check, beside the route table. The trigger is on the project for the
     // reason the stylesheet's is below: a generator is reached through `sourceGenerators` and not
     // as a task dependency, so a trigger scoped to it is never read, and without one a save of
@@ -132,11 +131,11 @@ object EezoPlugin extends AutoPlugin {
     // needs no scope to type. `toTask` on `run` rather than `runner` directly, so the forward
     // inherits everything the build already decided about running (fork, working directory,
     // javaOptions) instead of restating it.
-    eezoStatus  := unit((Compile / run).toTask(" db status")).value,
-    eezoRoutes  := unit((Compile / run).toTask(" routes")).value,
-    eezoSync    := forward("db sync").evaluated,
-    eezoMigrate := forward("db migrate").evaluated,
-    eezoFreeze  := forward("db freeze").evaluated,
+    eezoStatus  := unit((Compile / run).toTask(Forward.run(Forward.Status, Nil))).value,
+    eezoRoutes  := unit((Compile / run).toTask(Forward.run(Forward.Routes, Nil))).value,
+    eezoSync    := forward(Forward.Sync).evaluated,
+    eezoMigrate := forward(Forward.Migrate).evaluated,
+    eezoFreeze  := forward(Forward.Freeze).evaluated,
     // `freeze` prompts on destructive changes, and a forked `run` reads nothing unless the build
     // forwards stdin. Set here rather than left to every application's build, because a prompt
     // that hangs on unforwarded input looks like a hang, not like a setting.
@@ -151,27 +150,21 @@ object EezoPlugin extends AutoPlugin {
     // printed, not logged, so that the level sbt runs at never hides them.
     eezoRestart := Def
       .sequential(
-        Def.task(println("eezo dev: building")),
+        Def.task(println(DevProcess.Building)),
         Def.task {
-          val main = (Compile / run / mainClass).value
-            .getOrElse(
-              sys.error(
-                "eezoRestart: no main class. Define an `object Main` extending `EezoApp`, `HttpApp` or `DbApp`."
-              )
-            )
           DevProcess.restart(
             javaHome = (Compile / run / javaHome).value,
             jvmOptions = (Compile / run / javaOptions).value,
             classpath = EezoClasspath.files.value,
-            mainClass = main,
-            args = Seq("dev"),
+            mainClass = DevProcess.entry((Compile / run / mainClass).value),
+            args = DevProcess.Arguments,
             workingDirectory = baseDirectory.value,
             log = message => println(message)
           )
         }
       )
       .value,
-    eezoStop         := DevProcess.stop(quiet = false, log = message => println(message)),
+    eezoStop         := DevProcess.stop(log = message => println(message)),
     eezoDevClasspath := EezoClasspath.files.value,
     eezoJavaVersion  := "25",
     // The stylesheet, built inside the same classpath request that compiles the project, so that
@@ -184,7 +177,7 @@ object EezoPlugin extends AutoPlugin {
     // scoped to `Compile / eezoTailwind` is never read. The project scope reaches every task of
     // the project by delegation, `~eezoRestart` and `~test` alike.
     eezoTailwindVersion    := Tailwind.DefaultVersion,
-    eezoTailwindInput      := baseDirectory.value / "tailwind.css",
+    eezoTailwindInput      := Tailwind.input(baseDirectory.value),
     eezoTailwindCli        := None,
     Compile / eezoTailwind := tailwind.value,
     Compile / resourceGenerators += (Compile / eezoTailwind).taskValue,
@@ -192,36 +185,14 @@ object EezoPlugin extends AutoPlugin {
   ) ++ stageSettings
 
   private lazy val stageSettings: Seq[Setting[?]] = Seq(
-    eezoStage := {
-      val log   = streams.value.log
-      val stage = Deploy.stageDirectory(baseDirectory.value)
-      val lib   = stage / "lib"
-      IO.delete(stage)
-      IO.createDirectory(lib)
-
-      val own       = EezoClasspath.packagedJar.value
-      val classpath = EezoClasspath.files.value
-      val jars      = Deploy.jars(classpath, own)
-      classpath.filter(_.isDirectory).foreach { dir =>
-        // The project's own classes directory is covered by packageBin. Anything else here is an
-        // internal dependency of a multi-project build, which v0 staging does not package.
-        log.debug(s"eezoStage: skipping directory classpath entry $dir")
-      }
-
-      Deploy.libNames(jars).foreach { case (jar, name) => IO.copyFile(jar, lib / name) }
-
-      IO.createDirectory(stage / "db")
-      val db = baseDirectory.value / "db"
-      if (db.exists) IO.copyDirectory(db, stage / "db")
-
-      val main = (Compile / run / mainClass).value.getOrElse(
-        sys.error("eezoStage: no main class. Define an `object Main extends EezoApp`.")
-      )
-      IO.write(stage / "Dockerfile", Deploy.dockerfile(main, eezoJavaVersion.value))
-
-      log.info(s"eezoStage: ${jars.size} jars staged at $stage")
-      stage
-    },
+    eezoStage := Deploy.stage(
+      baseDirectory.value,
+      EezoClasspath.files.value,
+      EezoClasspath.packagedJar.value,
+      (Compile / run / mainClass).value,
+      eezoJavaVersion.value,
+      streams.value.log
+    ),
     cleanFiles += Deploy.stageDirectory(baseDirectory.value)
   )
 
@@ -250,8 +221,8 @@ object EezoPlugin extends AutoPlugin {
     */
   private def forward(command: String): Def.Initialize[InputTask[Unit]] =
     Def.inputTaskDyn {
-      val args = sbt.complete.DefaultParsers.spaceDelimited("<args>").parsed
-      unit((Compile / run).toTask((command +: args).mkString(" ", " ", "")))
+      val arguments = Forward.arguments.parsed
+      unit((Compile / run).toTask(Forward.run(command, arguments)))
     }
 
   private def unit[A](fwd: Def.Initialize[Task[A]]): Def.Initialize[Task[Unit]] =

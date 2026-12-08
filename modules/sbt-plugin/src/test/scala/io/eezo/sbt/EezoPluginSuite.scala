@@ -186,4 +186,19 @@ class EezoPluginSuite extends munit.FunSuite {
     assert(!EezoPlugin.authDeclared(Seq(sbt.ModuleID("com.example", "eezo-auth", "1.0"))))
     assert(EezoPlugin.authDeclared(Seq(db, auth(Some("test")), auth(None))))
   }
+
+  private def settingOf[A](key: sbt.SettingKey[A]): Option[A] =
+    EezoPlugin.projectSettings.collectFirst {
+      case setting if setting.key == key.scopedKey =>
+        setting.init.evaluate(sbt.Def.empty(using _ => Nil)).asInstanceOf[A]
+    }
+
+  test("run reads the terminal, so that freeze can ask before a destructive change") {
+    import sbt./
+    assertEquals(settingOf(sbt.Compile / sbt.Keys.run / sbt.Keys.connectInput), Some(true))
+  }
+
+  test("the deployment image is Java 25 when the build names no other version") {
+    assertEquals(settingOf(EezoPlugin.autoImport.eezoJavaVersion), Some("25"))
+  }
 }

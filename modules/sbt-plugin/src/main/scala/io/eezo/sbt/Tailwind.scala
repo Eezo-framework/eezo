@@ -73,6 +73,8 @@ private[sbt] object Tailwind {
 
   def sumsUrl(version: String): String = s"$Releases/v$version/sha256sums.txt"
 
+  def input(baseDirectory: File): File = new File(baseDirectory, "tailwind.css")
+
   /** `EEZO_HOME/tools`, with `EEZO_HOME` defaulting to `.eezo` under the user's home. */
   def toolsDir(eezoHome: Option[String], userHome: String): File =
     new File(eezoHome.getOrElse(new File(userHome, ".eezo").getPath), "tools")

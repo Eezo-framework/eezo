@@ -65,4 +65,21 @@ class DevProcessSuite extends munit.FunSuite {
   test("the variable is the one the http layer reads") {
     assertEquals(DevProcess.SecretVar, "EEZO_SECRET")
   }
+
+  test("the building marker is the line the launcher reads") {
+    assertEquals(DevProcess.Building, "eezo dev: building")
+  }
+
+  test("the application starts with the dev command") {
+    assertEquals(DevProcess.Arguments, Seq("dev"))
+  }
+
+  test("the main class of the build is the entry, and a build with none says what to define") {
+    assertEquals(DevProcess.entry(Some("shop.Main")), "shop.Main")
+    val error = intercept[RuntimeException](DevProcess.entry(None))
+    assertEquals(
+      error.getMessage,
+      "eezoRestart: no main class. Define an `object Main` extending `EezoApp`, `HttpApp` or `DbApp`."
+    )
+  }
 }
