@@ -29,7 +29,7 @@
 # gate runs every suite every time. A summary line that ends in `cached 0` says so.
 #
 # For one sbt command with the same environment and none of the locks or steps, `bin/fast`:
-# `bin/fast 'http/testOnly io.eezo.http.ApiSuite'`, or `bin/fast --examples test`. Its usage
+# `bin/fast 'http/testOnly io.eezo.http.ApiSuite'`, or `bin/fast --examples testFull`. Its usage
 # header says how to name a suite. The environment both scripts set up lives in bin/lib/env.sh,
 # so do not redo any of it by hand.
 #
