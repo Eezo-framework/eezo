@@ -1,7 +1,7 @@
 package sbt.internal.eezo
 
-import sbt.Keys
 import sbt.State
+import sbt.internal.util.AttributeKey
 import sbt.internal.util.Terminal
 
 /** The handful of `sbt.internal.util.Terminal` members the dev console needs that sbt marks
@@ -73,5 +73,10 @@ object TerminalAccess {
     * first.
     */
   def withoutProgress(state: State): State =
-    state.remove(Keys.taskProgress).remove(Keys.currentCommandProgress)
+    progressKeys(state.attributes.keys).foldLeft(state)((without, key) => without.remove(key))
+
+  val ProgressLabels: Set[String] = Set("activeTaskProgress", "currentCommandProgress")
+
+  def progressKeys(keys: Iterable[AttributeKey[?]]): Iterable[AttributeKey[?]] =
+    keys.filter(key => ProgressLabels(key.label))
 }
