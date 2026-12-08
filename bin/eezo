@@ -685,10 +685,12 @@ upgrade() {
   local before after
   before="$(grep '^version=' "${EEZO_HOME:-$HOME/.eezo}/eezo-version" 2> /dev/null | cut -d= -f2-)"
   curl -fsSL "$EEZO_SITE/install" | bash
-  after="$(grep '^version=' "${EEZO_HOME:-$HOME/.eezo}/eezo-version" | cut -d= -f2-)"
-  [ -n "$after" ] || { echo "eezo: the installer recorded no version" >&2; exit 1; }
+  # What the installer recorded, read the way `new` reads it: the release and the sbt version
+  # that release names for an application.
+  read_version_file
+  after="$EEZO_VERSION"
   if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
-    bump_project "$after"
+    bump_project "$after" "$SBT_VERSION"
   fi
   if [ "$before" = "$after" ]; then
     echo "eezo $after is the latest release; the command line is up to date."
@@ -699,8 +701,9 @@ upgrade() {
 
 # Rewrites the version on every eezo dependency and on the sbt plugin line in the current
 # project. Only lines that name an io.eezo artifact with a quoted version are touched, written
-# through a temporary file because sed -i is spelled differently on macOS and Linux.
-bump_project() { # <version>
+# through a temporary file because sed -i is spelled differently on macOS and Linux. Then the sbt
+# of the project is moved, when the release needs a later one.
+bump_project() { # <version> <the sbt version that release names for an application>
   local version="$1" file changed=0
   for file in build.sbt project/plugins.sbt; do
     [ -f "$file" ] || continue
@@ -716,7 +719,41 @@ bump_project() { # <version>
       changed=1
     fi
   done
+  if bump_sbt "$version" "$2"; then changed=1; fi
   [ "$changed" -eq 1 ] || echo "the project in $PWD is already on eezo $version"
+}
+
+# The line of an sbt version, 2.1 for 2.1.2; nothing when the text is not a version.
+sbt_line() { # <sbt version>
+  printf '%s\n' "$1" | sed -nE 's/^([0-9]+)\.([0-9]+)([^0-9].*)?$/\1.\2/p'
+}
+
+line_below() { # <line> <line>: whether the first is an older sbt line than the second
+  local major="${1%.*}" minor="${1#*.}" other_major="${2%.*}" other_minor="${2#*.}"
+  [ "$((10#$major))" -lt "$((10#$other_major))" ] ||
+    { [ "$((10#$major))" -eq "$((10#$other_major))" ] && [ "$((10#$minor))" -lt "$((10#$other_minor))" ]; }
+}
+
+# Moves `sbt.version` in project/build.properties to the sbt version the release names, when the
+# project is on an older sbt line than that one: sbt-eezo is built for sbt 2 alone, and a plugin
+# built on one sbt 2 line does not load on an older line, so a project left behind stops at load
+# with an sbt-eezo that cannot be resolved. A release names one sbt fact, the version, so its
+# line stands for the floor. Nothing moves when the release is itself on sbt 1, which is 0.4.2
+# and older, where the plugin loads on both; when the project is on that line or a later one, so
+# an sbt.version is never lowered; or when there is no file or no version in it to read. Returns
+# 0 when it changed the file.
+bump_sbt() { # <eezo version> <the sbt version that release names for an application>
+  local version="$1" wanted="$2" file=project/build.properties current floor line
+  [ -f "$file" ] || return 1
+  floor="$(sbt_line "$wanted")"
+  current="$(sed -nE 's/^sbt\.version[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$file" | tail -1)"
+  line="$(sbt_line "$current")"
+  [ -n "$floor" ] && [ -n "$line" ] || return 1
+  ! line_below "$floor" 2.0 || return 1
+  line_below "$line" "$floor" || return 1
+  sed -E "s/^sbt\.version[[:space:]]*=.*/sbt.version=$wanted/" "$file" > "$file.eezo-upgrade"
+  mv "$file.eezo-upgrade" "$file"
+  echo "updated $file to sbt $wanted: eezo $version needs sbt $floor or later, and the project was on sbt $current"
 }
 
 read_version_file() {
