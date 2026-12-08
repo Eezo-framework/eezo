@@ -31,7 +31,7 @@ private[sbt] object DevProcess {
   private[sbt] def secretFor(inherited: Option[String]): Option[String] =
     if (inherited.isDefined) None else Some(sessionSecret)
 
-  private[sbt] val reaper: Thread = new Thread(() => stop(quiet = true), "eezo-dev-reaper")
+  private[sbt] val reaper: Thread = new Thread(() => stop(), "eezo-dev-reaper")
 
   private lazy val reapedWhenSbtExits: Unit = java.lang.Runtime.getRuntime.addShutdownHook(reaper)
 
@@ -88,7 +88,7 @@ private[sbt] object DevProcess {
       supplied: Map[String, String] = Map.empty
   ): Process = {
     reapedWhenSbtExits
-    stop(quiet = true)
+    stop()
 
     val builder = new ProcessBuilder(command(javaHome, jvmOptions, classpath, mainClass, args))
     builder.directory(workingDirectory)
@@ -104,7 +104,7 @@ private[sbt] object DevProcess {
     this.environment(builder.environment(), piped, supplied)
 
     val process = builder.start()
-    if (piped) process.getOutputStream.close()
+    process.getOutputStream.close()
     running = Some(process)
     process
   }

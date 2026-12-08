@@ -113,6 +113,9 @@ class DevProcessSuite extends munit.FunSuite {
       |    }));""".stripMargin
   )
 
+  private lazy val reader: String =
+    application("Reader", "if (System.in.read() == -1) System.exit(42);")
+
   private val forked = List.newBuilder[Process]
 
   private def launched(source: String): Process = {
@@ -169,6 +172,32 @@ class DevProcessSuite extends munit.FunSuite {
       val registered = Runtime.getRuntime.removeShutdownHook(DevProcess.reaper)
       if (registered) Runtime.getRuntime.addShutdownHook(DevProcess.reaper)
       assert(registered)
+    }
+  }
+
+  test("the application the console forks reads the end of its input at once") {
+    killed {
+      val process = launched(reader)
+      assert(process.waitFor(20, TimeUnit.SECONDS))
+      assertEquals(process.exitValue(), 42)
+    }
+  }
+
+  test("an application forked without pipes writes to the console of sbt, not to the plugin") {
+    killed {
+      val process =
+        DevProcess.launch(
+          None,
+          Seq.empty,
+          Seq(directory),
+          sleeper,
+          Seq.empty,
+          directory,
+          piped = false
+        )
+      forked += process
+      assertEquals(process.getInputStream.read(), -1)
+      assertEquals(process.getErrorStream.read(), -1)
     }
   }
 
