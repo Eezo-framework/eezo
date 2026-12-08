@@ -1,7 +1,12 @@
 package io.eezo.sbt
 
+import java.io.{BufferedReader, File, InputStreamReader}
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+import scala.concurrent.duration.*
 
 /** The dev loop's secret: one per sbt session, handed to every forked child unless sbt's own
   * environment already names one; and the values the console took, handed to every fork after. The
@@ -81,5 +86,109 @@ class DevProcessSuite extends munit.FunSuite {
       error.getMessage,
       "eezoRestart: no main class. Define an `object Main` extending `EezoApp`, `HttpApp` or `DbApp`."
     )
+  }
+
+  override val munitTimeout: Duration = 2.minutes
+
+  private val directory: File = Files.createTempDirectory("eezo-dev-process").toFile
+
+  private def application(name: String, body: String): String = {
+    val source = new File(directory, s"$name.java")
+    Files.write(
+      source.toPath,
+      s"""public class $name {
+         |  public static void main(String[] args) throws Exception {
+         |    $body
+         |    System.out.println("ready");
+         |    Thread.sleep(600000);
+         |  }
+         |}
+         |""".stripMargin.getBytes(StandardCharsets.UTF_8)
+    )
+    source.getAbsolutePath
+  }
+
+  private lazy val sleeper: String = application("Sleeper", "")
+
+  private lazy val deaf: String = application(
+    "Deaf",
+    """Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+      |      try { Thread.sleep(600000); } catch (InterruptedException e) { }
+      |    }));""".stripMargin
+  )
+
+  private val forked = List.newBuilder[Process]
+
+  private def launched(source: String): Process = {
+    val process =
+      DevProcess.launch(None, Seq.empty, Seq(directory), source, Seq.empty, directory, piped = true)
+    forked += process
+    process
+  }
+
+  private def started(source: String): Process = {
+    val process = launched(source)
+    val out     = new BufferedReader(new InputStreamReader(process.getInputStream))
+    assertEquals(out.readLine(), "ready")
+    process
+  }
+
+  private def killed[A](body: => A): A =
+    try body
+    finally {
+      DevProcess.stop()
+      forked.result().foreach(process => process.destroyForcibly(): Unit)
+    }
+
+  test(
+    "a restart kills the running application before it starts the next, so the two never race for the port"
+  ) {
+    killed {
+      val first  = launched(sleeper)
+      val second = started(sleeper)
+      assert(!first.isAlive)
+      assert(second.isAlive)
+      assert(DevProcess.alive)
+      DevProcess.stop()
+      assert(!second.isAlive)
+      assert(!DevProcess.alive)
+    }
+  }
+
+  test("an application that ignores the polite signal is killed after ten seconds") {
+    killed {
+      val process = started(deaf)
+      val before  = System.nanoTime()
+      DevProcess.stop()
+      assert(!process.isAlive)
+      assert(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - before) >= 10L)
+    }
+  }
+
+  test(
+    "the first launch registers the reaper with the JVM, so sbt strands no application when it exits"
+  ) {
+    killed {
+      started(sleeper)
+      val registered = Runtime.getRuntime.removeShutdownHook(DevProcess.reaper)
+      if (registered) Runtime.getRuntime.addShutdownHook(DevProcess.reaper)
+      assert(registered)
+    }
+  }
+
+  test("the restart by hand says which main class it started, and never the secret") {
+    killed {
+      val said = List.newBuilder[String]
+      DevProcess.restart(
+        None,
+        Seq.empty,
+        Seq(directory),
+        sleeper,
+        Seq.empty,
+        directory,
+        line => said += line
+      )
+      assertEquals(said.result(), List(s"eezo dev: started $sleeper"))
+    }
   }
 }

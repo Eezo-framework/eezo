@@ -5,26 +5,6 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
-/** The dev loop's process kernel: at most one forked application JVM, replaced on each restart.
-  *
-  * This is the ~100 lines `research/build-reload.md` §3.2 said eezo should write instead of
-  * depending on sbt-revolver (sbt 1 only, dormant since 2023); revolver's process handling is the
-  * reference for the corner cases here: kill before rebind, a JVM shutdown hook so an exiting sbt
-  * never strands the app, `destroyForcibly` for a child that ignores the polite signal.
-  *
-  * State lives in this object rather than in sbt's state because the process must survive task
-  * evaluations and die with the JVM; the shutdown hook is registered once, on first use. A `reload`
-  * of the build makes a fresh classloader and a fresh object, which strands a running child; the
-  * hook still reaps it at sbt exit, and a restart from the new loader binds a new one. Plain JDK
-  * process APIs throughout, because this source compiles for sbt 1 on Scala 2.12 and sbt 2 on Scala 3.
-  *
-  * The object also holds the dev loop's application secret. The session cookie is signed with it
-  * and read on every request, and a child left to generate its own would sign the developer out on
-  * every edit, because every edit is a new JVM. So the secret is generated here, once per sbt
-  * session, and handed to each child as `EEZO_SECRET`, unless sbt's own environment already sets
-  * one, which the child then inherits. A `reload` makes a fresh object and so a fresh secret, which
-  * signs the developer out once; that is accepted. The value is never logged.
-  */
 private[sbt] object DevProcess {
 
   @volatile private var running: Option[Process] = None
@@ -51,10 +31,9 @@ private[sbt] object DevProcess {
   private[sbt] def secretFor(inherited: Option[String]): Option[String] =
     if (inherited.isDefined) None else Some(sessionSecret)
 
-  private lazy val hook: Unit = {
-    val reaper = new Thread(() => stop(quiet = true), "eezo-dev-reaper")
-    java.lang.Runtime.getRuntime.addShutdownHook(reaper)
-  }
+  private[sbt] val reaper: Thread = new Thread(() => stop(quiet = true), "eezo-dev-reaper")
+
+  private lazy val reapedWhenSbtExits: Unit = java.lang.Runtime.getRuntime.addShutdownHook(reaper)
 
   /** The variable that turns the application's marker lines on (`DevMarkers` in the http module,
     * spelled again here for the reason `SecretVar` is): set on every child the console forks.
@@ -108,7 +87,7 @@ private[sbt] object DevProcess {
       piped: Boolean,
       supplied: Map[String, String] = Map.empty
   ): Process = {
-    hook
+    reapedWhenSbtExits
     stop(quiet = true)
 
     val builder = new ProcessBuilder(command(javaHome, jvmOptions, classpath, mainClass, args))
