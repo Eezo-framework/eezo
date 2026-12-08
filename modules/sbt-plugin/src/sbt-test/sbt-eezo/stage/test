@@ -2,6 +2,8 @@
 $ exists target/eezo/stage/Dockerfile
 $ exists target/eezo/stage/lib
 $ exists target/eezo/stage/db
+> applicationJarIsStagedOnce
+> stagedClasspathRuns
 > clean
 $ absent target/eezo/stage/Dockerfile
 $ absent target/eezo/stage/lib

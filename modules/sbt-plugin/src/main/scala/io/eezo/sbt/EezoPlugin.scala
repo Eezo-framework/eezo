@@ -210,21 +210,14 @@ object EezoPlugin extends AutoPlugin {
 
       val own       = EezoClasspath.packagedJar.value
       val classpath = EezoClasspath.files.value
-      val jars      = classpath.filter(f => f.isFile && f.getName.endsWith(".jar")) :+ own
+      val jars      = Deploy.jars(classpath, own)
       classpath.filter(_.isDirectory).foreach { dir =>
         // The project's own classes directory is covered by packageBin. Anything else here is an
         // internal dependency of a multi-project build, which v0 staging does not package.
         log.debug(s"eezoStage: skipping directory classpath entry $dir")
       }
 
-      // Names can collide across artifacts; the first keeps its name, later ones are prefixed.
-      val used = scala.collection.mutable.Set.empty[String]
-      jars.foreach { jar =>
-        var name  = jar.getName
-        var index = 1
-        while (!used.add(name)) { name = s"$index-${jar.getName}"; index += 1 }
-        IO.copyFile(jar, lib / name)
-      }
+      Deploy.libNames(jars).foreach { case (jar, name) => IO.copyFile(jar, lib / name) }
 
       IO.createDirectory(stage / "db")
       val db = baseDirectory.value / "db"
