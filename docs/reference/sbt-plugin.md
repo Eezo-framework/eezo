@@ -156,20 +156,39 @@ incremental one. With `None` the plugin writes no such file and deletes one left
 
 ## sbt versions
 
-| axis | Scala | floor |
+| sbt | Scala | floor |
 |---|---|---|
-| sbt 1 | 2.12.21 | 1.5.8 |
-| sbt 2 | 3.8.4 | 2.0.6 |
+| sbt 2 | 3.9.0 | 2.1.0 |
 
-The Scala column is the Scala the plugin is built with on that axis. It is chosen by the sbt the
-axis targets and not by your application, because a plugin built with a newer Scala 3 than sbt's
-own cannot be loaded by it. That is why the sbt 2 row trails the Scala the framework is built
-with. The gate loads the plugin in sbt 2.0.6 to check the row.
+The plugin supports sbt 2 only. The Scala column is the Scala that the plugin is built with. sbt
+chooses it, not your application: sbt 2.1 makes Scala 3.9 the baseline for plugins, and a plugin
+built on sbt 2.1 does not load on sbt 2.0.x. The gate loads the plugin in sbt 2.1.0 to check the
+row. The plugin's bytecode target is Java 17, which is the floor of sbt 2. It is not related to
+the JDK that the application needs.
 
-One source file set, compiled on both axes. The source stays inside the subset both compilers
-accept, and building both is the only check that it does. The plugin's bytecode targets are
-Java 8 on sbt 1 and 17 on sbt 2, which are sbt's floors and have nothing to do with the JDK the
-application needs.
+eezo 0.4.2 is the last release that supports sbt 1. It works on sbt 1.5.8 or newer and on sbt
+2.0.6 or newer.
+
+### What changes on sbt 2
+
+- The `sbt` command is a thin client. It leaves a server running unless you pass `--server`. The
+  `eezo` command line passes it.
+- `test` reports an unchanged suite as cached and does not run it. `testFull` runs every suite.
+- Build output moves under `target/out/jvm/scala-<version>/<project name>/`. The stage
+  directory stays at `target/eezo/stage/`.
+
+### Move an application to sbt 2.1
+
+Do this procedure for an application on sbt 1 or on sbt 2.0.x, before you take an eezo release
+newer than 0.4.2. `eezo upgrade` does not change `project/build.properties`.
+
+1. Open `project/build.properties`.
+2. Set the `sbt.version` line to `sbt.version=2.1.2`, or to a later sbt 2 version.
+3. Open `project/plugins.sbt`.
+4. If the file adds sbt plugins other than `sbt-eezo`, set each plugin to a version that
+   supports sbt 2.
+5. Run `sbt --server -batch compile`.
+6. Make sure that the build loads and the application compiles.
 
 ## Related
 
