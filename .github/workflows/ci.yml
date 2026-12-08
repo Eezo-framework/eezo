@@ -56,8 +56,8 @@ jobs:
       #
       # `--server`, here and on every sbt call below. With sbt 2 a plain `sbt` is a thin client
       # that joins its arguments into one command and leaves a server alive, and that server
-      # carries the Scala version a `++` set from one step into the next. `--server` makes each
-      # call one new JVM that reads each argument as one command and exits.
+      # carries the settings of one step into the next. `--server` makes each call one new JVM
+      # that reads each argument as one command and exits.
       - name: Check formatting
         run: sbt --server -batch scalafmtCheckAll scalafmtSbtCheck
 
@@ -66,35 +66,18 @@ jobs:
       - name: Check prose
         run: bin/prose-check
 
-      # `+compile` rather than `compile`, and the `+` is there for the sbt plugin alone. `sbt-eezo`
-      # is built from one source set on two axes, Scala 2.12 with sbt 1 and Scala 3.8.4 with sbt 2,
-      # and no compiler flag enforces the shared subset that requires: `-Xsource:3` on the 2.12 axis
-      # accepts Scala 3 syntax but does not reject Scala 2 syntax, and it does not reconcile Scala
-      # 3's leading infix rule, so a file can compile clean on 2.12 and still fail, or quietly mean
-      # something else, on 3.8.4. Compiling both axes is the only guard there is. Doing it here
-      # rather than leaving it to `+publishSigned` inside `ci-release` means a divergence costs a red
-      # build; on a tag it costs the release, which aborts only after the tag exists and so needs a
-      # fresh one.
-      #
-      # The cross is cheap because `crossScalaVersions` is per project: sbt reports "Setting Scala
-      # version to 2.12.21 on 1 projects. Excluded 11 projects", then "Setting Scala version to
-      # 3.8.4 on 1 projects. Excluded 11 projects", then "Setting Scala version to 3.9.0 on 11
-      # projects", so only the plugin is built twice and the nine framework modules are not dragged
-      # through a 2.12 pass they would never survive, nor through a 3.8.4 pass they have no use for.
-      # The plugin has a Scala 3 of its own because it has to be built with the Scala 3 of the sbt 2
-      # it targets, see `Sbt2PluginScalaVersion` in project/Toolchain.scala.
+      # Every module and its suites. No project of the build has a second Scala version, so no
+      # command here is a cross command. The framework modules are built with
+      # `Toolchain.ScalaVersion` and the sbt plugin with `Toolchain.PluginScalaVersion`, the Scala
+      # of the sbt it targets.
       - name: Compile
-        run: sbt --server -batch +compile Test/compile
+        run: sbt --server -batch compile Test/compile
 
       # The JDK floor is a design constraint, not a preference: JEP 491 removed virtual thread
       # pinning on `synchronized`, and research/http-server.md measured a 16x latency degradation
       # on JDK 21. `Global / onLoad` in the sbt build fails the load on a JVM below the floor, so a
       # bad JDK is caught before any task runs, on this runner and on a contributor's machine
       # alike. No separate shell check is needed here.
-      #
-      # `+testFull` for the same reason `+compile` is crossed: the sbt plugin's own suite has to run
-      # on both axes, since a semantic divergence between Scala 2.12 and 3.8.4 compiles clean on
-      # each. The framework modules are built once, because `crossScalaVersions` is per project.
       #
       # `testFull` and not `test`, here and in the two builds below: sbt 2 keeps the result of a
       # suite in a cache keyed by its inputs, and `test` reports a suite whose inputs did not change
@@ -103,25 +86,23 @@ jobs:
       #
       # The `db` suite starts a real Postgres through testcontainers, which needs a Docker daemon.
       # ubuntu-latest runners have one; a self-hosted runner without it will fail here rather than
-      # skip, which is deliberate — half of what `db` claims is a claim about Postgres, and a run
+      # skip, which is deliberate: half of what `db` claims is a claim about Postgres, and a run
       # that silently skipped those suites would be reporting on the other half only.
       #
       # BacklogSuite is expected to pass while printing one warning per open item in
       # design/backlog.md. If it *fails*, an item has been fixed: the message says what to do.
       - name: Test
-        run: sbt --server -batch +testFull
+        run: sbt --server -batch testFull
 
-      # The sbt 2 row of docs/reference/sbt-plugin.md, pinned. `scriptedAtFloor` publishes `sbt-eezo`
-      # on the sbt 2 axis and loads it with `enablePlugins(EezoPlugin)` in a real sbt 2.0.6
-      # project, the test under modules/sbt-plugin/src/sbt-test. Compiling the axis and running its
-      # suite load nothing into sbt, so neither can see TASTy that sbt's own Scala cannot read: the
-      # sbt 2 of the floor compiles `build.sbt` with a Scala 3.8.4 that reads up to TASTy 28.8, and
-      # a plugin built with Scala 3.9.0 writes 28.9, so the build that enables it fails to load.
-      # This step goes red on that. It only loads the plugin, and in the oldest sbt 2 the docs
-      # promise. Generating and compiling with it is the examples step below, which runs on the sbt
-      # 2 of this build and so only ever sees the sbt 2 axis. Nothing loads the 2.12 axis into an
-      # sbt 1: the steps above compile it and run its suite, and that is all.
-      - name: Load the plugin in sbt 2
+      # The sbt floor of docs/reference/sbt-plugin.md, pinned. `scriptedAtFloor` publishes
+      # `sbt-eezo` and runs the tests under modules/sbt-plugin/src/sbt-test in a real sbt of
+      # `Toolchain.SbtFloor`: one loads the plugin with `enablePlugins(EezoPlugin)`, one stages an
+      # application and cleans it. Compiling the plugin and running its suite load nothing into
+      # sbt, so neither can see TASTy that the Scala of that sbt cannot read, and a build that
+      # enables such a plugin fails to load. This step goes red on that, in the oldest sbt the docs
+      # promise. Generating and compiling with the plugin is the examples step below, which runs
+      # on the sbt of this build.
+      - name: Load the plugin in the sbt of the floor
         run: sbt --server -batch scriptedAtFloor
 
       # The walking skeletons, built the way a user builds one: eezo published to the local ivy
@@ -155,16 +136,15 @@ jobs:
       # reference it serves is the scaladoc `unidoc` writes at the root, so that runs first; under
       # `CI` the suite refuses a build without it.
       #
-      # `+publishLocal` first, as the release workflow does before it deploys the site. The `+` is
-      # for the plugin: the site is built with sbt 2 and resolves the sbt 2 axis of `sbt-eezo`,
-      # which only the cross publishes. The site pins a release, and on the commit that cuts it the
-      # pin names a version that is on its way to Maven Central but not there yet: the release
-      # workflow is publishing it at the same moment this runs. Published locally from the same
-      # commit, it sits in the ivy cache sbt consults before Central, so the site builds against the
-      # code it documents rather than against a resolution that will fail. On every other commit the
-      # version published locally is not the one pinned, nothing in the cache matches, and the site
-      # resolves the release from Central as a user's build would.
+      # `publishLocal` first, as the release workflow does before it deploys the site. The site pins
+      # a release, and on the commit that cuts it the pin names a version that is on its way to
+      # Maven Central but not there yet: the release workflow is publishing it at the same moment
+      # this runs. Published locally from the same commit, it sits in the ivy cache sbt consults
+      # before Central, so the site builds against the code it documents rather than against a
+      # resolution that will fail. On every other commit the version published locally is not the
+      # one pinned, nothing in the cache matches, and the site resolves the release from Central as
+      # a user's build would.
       - name: Build the documentation site
         run: |
-          sbt --server -batch +publishLocal unidoc
+          sbt --server -batch publishLocal unidoc
           cd site && sbt --server -batch scalafmtCheckAll compile testFull

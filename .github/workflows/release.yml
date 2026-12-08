@@ -89,17 +89,15 @@ jobs:
       - name: Set up the Fly CLI
         uses: superfly/flyctl-actions/setup-flyctl@master
 
-      # The site pins the released eezo. `+publishLocal` first puts the same modules, built from
-      # the same commit, in the local ivy cache, which sbt consults before Maven Central, so the
-      # site build does not depend on resolving the fresh release from Central at all. The `+` is
-      # for the plugin: the site is built with sbt 2 and resolves the sbt 2 axis of `sbt-eezo`,
-      # which only the cross publishes. `--server` makes the call one new JVM that reads each
-      # argument as one command, where the thin client of sbt 2 joins them into one. Central
-      # has already reported it published by the time this job starts: `ci-release` waits for
-      # that before the publish job succeeds. `unidoc` writes the API reference the site serves
-      # under /api.
+      # The site pins the released eezo. `publishLocal` first puts the same modules, built from the
+      # same commit, in the local ivy cache, which sbt consults before Maven Central, so the site
+      # build does not depend on resolving the fresh release from Central at all. `--server` makes
+      # the call one new JVM that reads each argument as one command, where the thin client of sbt 2
+      # joins them into one. Central has already reported it published by the time this job starts:
+      # `ci-release` waits for that before the publish job succeeds. `unidoc` writes the API
+      # reference the site serves under /api.
       - name: Publish eezo locally and generate the API docs
-        run: sbt --server -batch +publishLocal unidoc
+        run: sbt --server -batch publishLocal unidoc
 
       # `bin/eezo deploy` stages the jars and a Dockerfile, hands them to Fly's remote builder,
       # and waits for `/eezo/health`. `fly.toml` is committed, so this is never a first deploy and

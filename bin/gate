@@ -8,20 +8,19 @@
 #
 #   format     sbt scalafmtCheckAll scalafmtSbtCheck
 #   prose      bin/prose-check                   no dash characters in docs and scaladoc
-#   compile    sbt +compile Test/compile         the plugin is cross built for sbt 1 and sbt 2
-#   test       sbt +testFull                     every module suite, none from the cache
-#   plugin     sbt scriptedAtFloor                  sbt-eezo built for sbt 2 loads in a real sbt 2.0.6
+#   compile    sbt compile Test/compile          every module and its suites
+#   test       sbt testFull                      every module suite, none from the cache
+#   plugin     sbt scriptedAtFloor               sbt-eezo loads and stages in a real sbt of its floor
 #   examples   sbt publishLocalForExample, then the examples build's format check and suites,
 #              then `eezoDev --once` on hello, the dev loop without a terminal
 #   site       sbt unidoc, then the site build's own suites
 #
 # Every sbt call is `sbt --server -batch`. With sbt 2 a plain `sbt` is a thin client: it starts a
-# server for the build directory, leaves it alive, and the next call talks to the same server.
-# That server keeps the Scala version a `++` set, the settings a `set` changed and the
-# environment of the call that started it, so one step would change what the next step sees. It
-# also joins its arguments into one command. `--server` makes each step one new JVM that reads
-# each argument as one command and exits, which is what the locks below and the clean in the
-# compile step assume.
+# server for the build directory, leaves it alive, and the next call talks to the same server. That
+# server keeps the settings a `set` changed and the environment of the call that started it, so one
+# step would change what the next step sees. It also joins its arguments into one command.
+# `--server` makes each step one new JVM that reads each argument as one command and exits, which is
+# what the locks below and the clean in the compile step assume.
 #
 # The suites run through `testFull`. sbt 2 keeps the result of a suite in a cache on disk, keyed
 # by its inputs, and `test` reports a suite whose inputs did not change as cached without running
@@ -52,9 +51,9 @@
 # colima socket when nothing else set it, and pins the API version whenever DOCKER_HOST names a
 # colima socket, however it got there.
 #
-# The examples and the site are built with sbt 2, so they resolve the sbt 2 axis of the plugin and
-# no step here loads the sbt 1 axis into an sbt. `+compile` and `+testFull` build that axis and
-# run its suite; nothing more.
+# The plugin step runs the scripted tests of sbt-eezo in the sbt of `Toolchain.SbtFloor`, the
+# oldest sbt the plugin promises to work on. The examples step loads the same plugin in the sbt
+# this build runs on. The site loads the released plugin that its own build pins.
 #
 # The examples step builds the blog's stylesheet with the Tailwind CLI, which the plugin fetches
 # from GitHub into ~/.eezo/tools once per version. The first run on a machine needs the network
@@ -168,9 +167,9 @@ acquire "$CHECKOUT_LOCK" checkout
 
 step format   "$ROOT" sbt --server -batch scalafmtCheckAll scalafmtSbtCheck
 step prose    "$ROOT" bin/prose-check
-step compile  "$ROOT" sbt --server -batch db/clean db/Test/compile +compile Test/compile
+step compile  "$ROOT" sbt --server -batch db/clean db/Test/compile compile Test/compile
 port_squatters
-step test     "$ROOT" sbt --server -batch +testFull
+step test     "$ROOT" sbt --server -batch testFull
 
 acquire "$EXAMPLES_LOCK" examples
 step plugin   "$ROOT" sbt --server -batch scriptedAtFloor
