@@ -224,6 +224,12 @@ assert_eq "$(module_of "$resolved")" "" "project text in a string"
 printf 'homepage := Some(url("https://example.com")) description := "The bookshelf Project (a demo)"\n' > "$single/build.sbt"
 resolved="$(eezo_resolve "$single/src")"
 assert_eq "$(module_of "$resolved")" "" "URL before project text in a string"
+printf 'description := " val fake = project "\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "bare project text in a string"
+printf 'description := " val fake = project in file(\\"fake\\") "\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "literal project text in a string"
 resolved="$(eezo_resolve "$bad" hello)"
 assert_eq "$(module_of "$resolved")" hello "explicit unreadable project"
 
@@ -237,6 +243,11 @@ resolved="$(eezo_resolve "$plain" hello)"
 assert_eq "$(module_of "$resolved")" hello "explicit plain project before another val"
 resolved="$(eezo_resolve "$plain" todo)"
 assert_eq "$(module_of "$resolved")" todo "plain explicit project"
+printf 'val hello = project;val todo = project\n' > "$plain/build.sbt"
+resolved="$(eezo_resolve "$plain" hello)"
+assert_eq "$(module_of "$resolved")" hello "semicolon separated first project"
+resolved="$(eezo_resolve "$plain" todo)"
+assert_eq "$(module_of "$resolved")" todo "semicolon separated second project"
 
 plainroot="$TMP/plainroot"
 mkdir -p "$plainroot/lib"
@@ -267,6 +278,23 @@ resolved="$(eezo_resolve "$scaffold/lib")"
 assert_eq "$(module_of "$resolved")" lib "implicit root nested library"
 resolved="$(eezo_resolve "$scaffold" root)"
 assert_eq "$(module_of "$resolved")" "" "implicit root explicit selection"
+printf 'name := "app"\nenablePlugins(\n  EezoPlugin\n)\nlazy val lib = project in file("lib")\n' > "$scaffold/build.sbt"
+resolved="$(eezo_resolve "$scaffold/src")"
+assert_eq "$(module_of "$resolved")" "" "multiline implicit root application"
+
+scaffoldonly="$TMP/scaffoldonly"
+mkdir -p "$scaffoldonly/src"
+printf 'name := "app"\nenablePlugins(EezoPlugin)\n' > "$scaffoldonly/build.sbt"
+resolved="$(eezo_resolve "$scaffoldonly" scaffoldonly)"
+assert_eq "$(module_of "$resolved")" "" "implicit root basename without declared modules"
+
+printf 'enablePlugins(OtherEezoPlugin)\nlazy val lib = project in file("lib")\n' > "$scaffold/build.sbt"
+set +e
+err="$(eezo_resolve "$scaffold/src" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "similarly named plugin exit code"
+assert_eq "$err" "eezo: $(cd "$scaffold/src" && pwd -P) is not inside a project of $(cd "$scaffold" && pwd -P). Pass --project <id>. Projects: lib." "similarly named plugin refusal"
 
 # Symlinks may require a Windows privilege; exercise them wherever creation is available.
 outside="$TMP/outside"

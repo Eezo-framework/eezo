@@ -276,95 +276,126 @@ eezo_under() { # <root> <rel> ; absolute base, even when the directory is not th
   fi
 }
 
-# id<TAB>absolute-base per line. Returns 2 when the build names projects this cannot read.
-eezo_projects_of() { # <root>
-  local root="$1" text="" f chunk saw=0 n=0 line id rel base enabled declarations remainder implicit=0 root_declared=0
-  local files=()
-  [ -f "$root/build.sbt" ] && files+=("$root/build.sbt")
-  if [ -d "$root/project" ]; then
-    for f in "$root/project"/*.scala; do
-      [ -f "$f" ] || continue
-      files+=("$f")
-    done
-  fi
-  for f in "${files[@]+"${files[@]}"}"; do
-    [ -n "$f" ] && [ -f "$f" ] || continue
-    # Strip line comments only outside quoted strings, so URLs do not break the rest of a line.
-    chunk="$(awk '{
-      quoted = 0; escaped = 0; out = ""
-      for (i = 1; i <= length($0); i++) {
-        c = substr($0, i, 1); nextc = substr($0, i + 1, 1)
-        if (!quoted && c == "/" && nextc == "/") break
-        out = out c
-        if (quoted && escaped) escaped = 0
-        else if (quoted && c == "\\") escaped = 1
-        else if (c == "\"") quoted = !quoted
+# Read only literal project declarations. Strings are single tokens: their contents may name
+# a project id or a file, but can never start a declaration or enable a plugin.
+eezo_project_records() { # build.sbt [project/*.scala ...]
+  awk '
+    function add(value) {
+      if (value ~ /^[)}\]]$/) depth--
+      token[++n] = value
+      level[n] = depth
+      lineno[n] = FNR
+      if (value ~ /^[({\[]$/) depth++
+    }
+
+    function literal(i,    value) {
+      value = token[i]
+      return value ~ /^"[^"]+"$/ ? substr(value, 2, length(value) - 2) : ""
+    }
+
+    function base(i) {
+      return token[i] == "file" && token[i+1] == "(" && token[i+3] == ")" ? literal(i+2) : ""
+    }
+
+    function enables(i,    j) {
+      if (token[i] != "enablePlugins" || token[i+1] != "(") return 0
+      for (j = i+2; j <= n && level[j] > level[i]; j++)
+        if (token[j] == "EezoPlugin" && (token[j+1] == "," || token[j+1] == ")")) return 1
+      return 0
+    }
+
+    # Only a method call on this project can enable it. A later val, def or setting
+    # starts a different statement, even if the two are separated by a semicolon.
+    function project_plugin(i, declaration_level,    j) {
+      for (j = i+1; j <= n; j++) {
+        if (level[j] < declaration_level) break
+        if (level[j] > declaration_level) continue
+        if (token[j] ~ /^(val|def|lazy|;)$/) break
+        if (lineno[j] != lineno[j-1] && token[j] !~ /^[.)]$/ && token[j-1] != ".") break
+        if (token[j-1] == "." && enables(j)) return "eezo"
       }
-      print out
-    }' "$f")"
-    if [ "$f" = "$root/build.sbt" ] && printf '%s\n' "$chunk" | awk '
-      depth == 0 && /^[[:space:]]*enablePlugins[[:space:]]*\([^)]*EezoPlugin/ { found = 1 }
-      {
-        quoted = 0; escaped = 0
-        for (i = 1; i <= length($0); i++) {
-          c = substr($0, i, 1)
-          if (quoted && escaped) escaped = 0
-          else if (quoted && c == "\\") escaped = 1
-          else if (c == "\"") quoted = !quoted
-          else if (!quoted && (c == "(" || c == "{" || c == "[")) depth++
-          else if (!quoted && (c == ")" || c == "}" || c == "]")) depth--
+      return "plain"
+    }
+
+    function read_projects(    i,j,id,rel) {
+      for (i = 1; i <= n; i++) {
+        if (isbuild && level[i] == 0 && enables(i) &&
+            (i == 1 || token[i-1] == ";" || (lineno[i] != lineno[i-1] && token[i-1] !~ /^([.=]|=>)$/))) {
+          print "implicit"
+        }
+        if (token[i] == "Project" && token[i+1] == "(") {
+          id = literal(i+2)
+          rel = base(i+4)
+          if (id == "" || token[i+3] != "," || rel == "" || token[i+8] != ")") unreadable = 1
+          else print project_plugin(i+8,level[i]), id, rel
+        }
+        if (token[i] != "val" || token[i+1] !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || token[i+2] != "=") continue
+        id = token[i+1]
+        j = i+3
+        while (token[j] == "(") j++
+        if (token[j] != "project") continue
+        if (token[j+1] == "in") rel = base(j+2)
+        else if (token[j+1] == "." && token[j+2] == "in") rel = (token[j+3] == "(" ? base(j+4) : "")
+        else rel = id
+        if (rel == "") unreadable = 1
+        else print project_plugin(j,level[i]), id, rel
+      }
+    }
+
+    BEGIN { OFS = "\t" }
+    FNR == 1 {
+      read_projects()
+      delete token; delete level; delete lineno
+      n = depth = block = triple = 0
+      isbuild = (FILENAME == ARGV[1])
+    }
+    {
+      rest = $0
+      while (length(rest)) {
+        if (block) {
+          if (!match(rest, /\/\*|\*\//)) break
+          block += substr(rest,RSTART,2) == "/*" ? 1 : -1
+          rest = substr(rest,RSTART+2)
+        } else if (triple) {
+          endquote = index(rest,"\"\"\"")
+          if (!endquote) break
+          triple = 0; rest = substr(rest,endquote+3)
+        } else if (rest ~ /^\/\//) break
+        else if (rest ~ /^\/\*/) { block = 1; rest = substr(rest,3) }
+        else if (rest ~ /^"""/) { add("\"\""); triple = 1; rest = substr(rest,4) }
+        else {
+          match(rest, /^([[:space:]]+|[[:alnum:]_$]+|"([^"\\]|\\.)*"|.)/)
+          value = substr(rest,1,RLENGTH)
+          rest = substr(rest,RLENGTH+1)
+          if (value !~ /^[[:space:]]/) add(value)
         }
       }
-      END { exit !found }
-    '; then implicit=1; fi
-    chunk="$(printf '%s\n' "$chunk" | tr '\n' ' ')"
-    text="${text} ${chunk}"
+    }
+    END { read_projects(); if (unreadable) exit 2 }
+  ' "$@"
+}
+
+# id<TAB>absolute-base<TAB>plugin per line. Return 2 for a computed declaration so
+# that an explicit id can still be left to sbt.
+eezo_projects_of() { # <root>
+  local root="$1" f records kind id rel base implicit=0 root_declared=0
+  local -a files=("$root/build.sbt")
+  for f in "$root/project"/*.scala; do
+    [ -f "$f" ] && files+=("$f")
   done
-  # Remove the literal forms we can read, then look for computed declarations left over.
-  remainder="$(printf '%s' "$text" | sed -E 's/val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*\(?[[:space:]]*project[[:space:]]+in[[:space:]]+file[[:space:]]*\([[:space:]]*"[^"]+"/ /g; s/val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*project[[:space:]]*\.[[:space:]]*in[[:space:]]*\([[:space:]]*file[[:space:]]*\([[:space:]]*"[^"]+"/ /g; s/Project[[:space:]]*\([[:space:]]*"[^"]+"[[:space:]]*,[[:space:]]*file[[:space:]]*\([[:space:]]*"[^"]+"/ /g; s/"([^"\\]|\\.)*"/""/g')"
-  if printf '%s' "$remainder" | grep -qE '=[[:space:]]*\(?[[:space:]]*project[[:space:]]+in[[:space:]]+file|=[[:space:]]*project[[:space:]]*\.[[:space:]]*in[[:space:]]*\([[:space:]]*file|(^|[^A-Za-z0-9_])Project[[:space:]]*\('; then
-    saw=1
-  fi
-  declarations="$(printf '%s' "$text" | sed -E 's/[[:space:]]+(lazy[[:space:]]+)?(val|def)[[:space:]]+/\
-\2 /g')"
-  eezo_emit_projects() {
-    local pattern="$1" kind="$2"
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      if [ "$kind" = "project" ]; then
-        id="$(printf '%s' "$line" | sed -nE 's/.*Project[[:space:]]*\([[:space:]]*"([^"]+)".*/\1/p')"
-      else
-        id="$(printf '%s' "$line" | sed -nE 's/.*val[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\1/p')"
-      fi
-      rel="$(printf '%s' "$line" | sed -nE 's/.*file[[:space:]]*\([[:space:]]*"([^"]+)".*/\1/p')"
-      [ -n "$id" ] && [ -n "$rel" ] || continue
-      base="$(eezo_under "$root" "$rel")" || return 1
-      [ "$base" != "$root" ] || root_declared=1
-      enabled=""
-      if printf '%s\n' "$declarations" | grep -qE "val[[:space:]]+$id[[:space:]]*=[^;]*enablePlugins[[:space:]]*\([^)]*EezoPlugin"; then enabled=eezo; fi
-      printf '%s\t%s\t%s\n' "$id" "$base" "$enabled"
-      n=$((n + 1))
-    done < <(printf '%s' "$text" | grep -oE "$pattern" || true)
-  }
-  eezo_emit_projects 'val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*\(?[[:space:]]*project[[:space:]]+in[[:space:]]+file[[:space:]]*\([[:space:]]*"[^"]+"' val
-  eezo_emit_projects 'val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*project[[:space:]]*\.[[:space:]]*in[[:space:]]*\([[:space:]]*file[[:space:]]*\([[:space:]]*"[^"]+"' val
-  eezo_emit_projects 'Project[[:space:]]*\([[:space:]]*"[^"]+"[[:space:]]*,[[:space:]]*file[[:space:]]*\([[:space:]]*"[^"]+"' project
-  # The bare sbt form uses the val name as the project directory.
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    if printf '%s' "$line" | grep -qE '=[[:space:]]*\(?[[:space:]]*project[[:space:]]*(in([[:space:]]|\()|\.[[:space:]]*in[[:space:]]*\()'; then continue; fi
-    id="$(printf '%s' "$line" | sed -nE 's/^[[:space:]]*val[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\1/p')"
-    [ -n "$id" ] || continue
-    base="$(eezo_under "$root" "$id")" || return 1
-    printf '%s\t%s\n' "$id" "$base"
-    n=$((n + 1))
-  done < <(printf '%s\n' "$declarations" | grep -E 'val[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*\(?[[:space:]]*project([[:space:]]|[.)]|$)' || true)
-  unset -f eezo_emit_projects
+  records="$(eezo_project_records "${files[@]}")" || return $?
+  while IFS=$'\t' read -r kind id rel; do
+    case "$kind" in
+      implicit) implicit=1 ;;
+      eezo|plain)
+        base="$(eezo_under "$root" "$rel")" || return 1
+        [ "$base" != "$root" ] || root_declared=1
+        printf '%s\t%s\t%s\n' "$id" "$base" "$kind"
+        ;;
+    esac
+  done <<< "$records"
   if [ "$implicit" -eq 1 ] && [ "$root_declared" -eq 0 ]; then
     printf 'root\t%s\timplicit\n' "$root"
-  fi
-  if [ "$saw" -eq 1 ]; then
-    return 2
   fi
 }
 
@@ -395,6 +426,11 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
     enableds+=("$enabled")
   done
   if [ -n "$explicit" ]; then
+    # A scaffold with no declared modules also accepts the usual build-directory id.
+    if [ "${#ids[@]}" -eq 1 ] && [ "${enableds[0]}" = implicit ] && [ "$explicit" = "$(basename "$root")" ]; then
+      printf '\n'
+      return 0
+    fi
     for i in "${!ids[@]}"; do
       if [ "${ids[$i]}" = "$explicit" ]; then
         if [ "${enableds[$i]}" = implicit ]; then printf '\n'; return 0; fi
