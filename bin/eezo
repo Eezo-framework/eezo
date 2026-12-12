@@ -189,10 +189,112 @@ forward_live() {
 
 DEV_CONSOLE_SINCE="0.4.0"
 
-# The `sbt-eezo` version that project/plugins.sbt pins as a literal; nothing when that line
-# reads `EezoVersion.value`. Commented out lines are skipped and the last pin wins.
+# `"io.eezo" % "sbt-eezo" %` and `"io.eezo" %% "eezo..." %`, the start of a plugin declaration and of
+# a dependency with a quoted version after it. Every read and every rewrite of either uses them,
+# so that they cannot disagree. A blank is any space, tab or line break, as it is in sbt.
+PLUGIN_PREFIX='"io\.eezo"[[:space:]]*%[[:space:]]*"sbt-eezo"[[:space:]]*%[[:space:]]*'
+DEPENDENCY_PREFIX='"io\.eezo"[[:space:]]*%%[[:space:]]*"eezo[a-z-]*"[[:space:]]*%[[:space:]]*'
+
+# The awk program behind `live_text` and `rewrite_versions`. It walks a file the way sbt reads it,
+# through the code, the strings, `//` comments and nested `/* */` comments, so that a `//` inside
+# a string starts nothing and a comment of any shape hides what it holds. `live` gives the text
+# with each comment replaced by blanks, line breaks kept: it is as long as the file, so a place in
+# it is a place in the file. The one place that decides what a comment is, for the reads and for
+# the rewrite alike.
+SCAN_AWK=$(
+  cat << 'AWK'
+function live(text,    n, i, c, d, out, depth, state) {
+  n = length(text); out = ""; state = "code"; depth = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(text, i, 1); d = substr(text, i + 1, 1)
+    if (state == "line") {
+      if (c == "\n") { state = "code"; out = out c } else out = out " "
+    } else if (state == "block") {
+      if (c == "/" && d == "*") { depth++; out = out "  "; i++ }
+      else if (c == "*" && d == "/") { depth -= 1; out = out "  "; i++; if (depth == 0) state = "code" }
+      else out = out (c == "\n" ? c : " ")
+    } else if (state == "triple") {
+      out = out c
+      if (substr(text, i, 3) == "\"\"\"") { out = out "\"\""; i += 2; state = "code" }
+    } else if (state == "string") {
+      if (c == "\\") { out = out c d; i++ }
+      else { out = out c; if (c == "\"" || c == "\n") state = "code" }
+    } else if (c == "/" && d == "/") { state = "line"; out = out "  "; i++ }
+    else if (c == "/" && d == "*") { state = "block"; depth = 1; out = out "  "; i++ }
+    else if (substr(text, i, 3) == "\"\"\"") { state = "triple"; out = out "\"\"\""; i += 2 }
+    else if (c == "\"") { state = "string"; out = out c }
+    else if (c == "'" && substr(text, i + 2, 1) == "'") { out = out substr(text, i, 3); i += 2 }
+    else if (c == "'" && d == "\\" && substr(text, i + 3, 1) == "'") { out = out substr(text, i, 4); i += 3 }
+    else out = out c
+  }
+  return out
+}
+# `text` with the quoted version that ends each match of `re` in its live text replaced by `ver`.
+function rewrite(text, re, ver,    seen, out, pos, start, q, found, length_kept) {
+  seen = live(text); out = ""; pos = 1
+  while (pos <= length(seen) && match(substr(seen, pos), re)) {
+    start = pos + RSTART; start -= 1
+    found = substr(seen, start, RLENGTH)
+    q = RLENGTH; q -= 1
+    while (substr(found, q, 1) != "\"") q -= 1
+    length_kept = start + q; length_kept -= pos
+    out = out substr(text, pos, length_kept) ver "\""
+    pos = start + RLENGTH
+  }
+  return out substr(text, pos)
+}
+BEGIN { RS = "\001" }
+{ file = $0 }
+END {
+  if (ENVIRON["SCAN_VERSION"] == "") { printf "%s", live(file); exit }
+  n = split(ENVIRON["SCAN_PATTERNS"], patterns, "\n")
+  for (i = 1; i <= n; i++) file = rewrite(file, patterns[i], ENVIRON["SCAN_VERSION"])
+  printf "%s", file
+}
+AWK
+)
+
+# The text of a file as sbt reads it: each comment, `//` and `/* */` alike, is blanks, and nothing
+# else changes. Nothing for a file that is not there.
+live_text() { # <file>
+  [ -f "$1" ] || return 0
+  LC_ALL=C awk "$SCAN_AWK" "$1"
+}
+
+# The file with the quoted version that ends each match of each pattern given in SCAN_PATTERNS,
+# one pattern a line, set to SCAN_VERSION. It matches the live text only, so the rewrite touches
+# what the reads count and nothing a comment holds.
+rewrite_versions() { # <file>; SCAN_VERSION and SCAN_PATTERNS in the environment
+  LC_ALL=C awk "$SCAN_AWK" "$1"
+}
+
+# What project/plugins.sbt says about the `sbt-eezo` plugin, in three states. `absent`: no live
+# text names it. `readable`: every mention is a version quoted after `"io.eezo" % "sbt-eezo" %`,
+# on one line or on several, which is the one shape that `bump_project` rewrites. `unresolved`:
+# any other mention, a version that comes from a value for example, so that the release the project
+# is on is not known from this file. The checks and the rewrite of `bump_project` read this one
+# answer.
+plugin_declaration() {
+  local text mentions literals
+  text="$(live_text project/plugins.sbt | tr '\n' ' ')"
+  mentions=$(($(printf '%s\n' "$text" | { grep -o '"sbt-eezo"' || true; } | wc -l)))
+  literals=$(($(printf '%s\n' "$text" | { grep -oE "$PLUGIN_PREFIX\"[^\"]+\"" || true; } | wc -l)))
+  if [ "$mentions" -eq 0 ]; then
+    echo absent
+  elif [ "$mentions" -eq "$literals" ]; then
+    echo readable
+  else
+    echo unresolved
+  fi
+}
+
+# The `sbt-eezo` version that project/plugins.sbt pins as a literal; nothing when the plugin line
+# reads `EezoVersion.value` or any other value, or is not a readable declaration. Commented out
+# text is skipped and the last pin wins.
 plugin_pin() {
-  sed -nE '/^[[:space:]]*\/\//d; s/.*"io\.eezo" *% *"sbt-eezo" *% *"([^"]+)".*/\1/p' project/plugins.sbt 2> /dev/null | tail -1 || true
+  [ "$(plugin_declaration)" = readable ] || return 0
+  live_text project/plugins.sbt | tr '\n' ' ' | { grep -oE "$PLUGIN_PREFIX\"[^\"]+\"" || true; } |
+    sed -E 's/.*"([^"]+)"$/\1/' | tail -1
 }
 
 # The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
@@ -722,19 +824,23 @@ upgrade_project() {
   fi
 }
 
-# Rewrites the version on every eezo dependency and on the sbt plugin line in the current
-# project. Only lines that name an io.eezo artifact with a quoted version are touched, written
-# through a temporary file because sed -i is spelled differently on macOS and Linux. Before that
-# the sbt of the project is moved, when the release needs a later one.
+# Rewrites the version on every eezo dependency and on the sbt plugin declaration in the current
+# project. Only live text that names an io.eezo artifact with a quoted version is touched, as the
+# reads of this file see it; a comment is left as it is. It is written through a temporary file
+# so that a failed write leaves the file whole. Before that the sbt of the project is moved, when
+# the release needs a later one.
 bump_project() { # <version> <the sbt version that release names for an application>
-  local version="$1" file changed=0 newest shared
+  local version="$1" file changed=0 newest shared plugin patterns
   # The installer can run alone in an application directory, with a pinned release that is older
   # than the one the application is on, and a move to it would break the application: the
-  # plugin of 0.4.2 does not run on sbt 2, and the sbt version is never lowered.
+  # plugin of 0.4.2 does not run on sbt 2, and the sbt version is never lowered. This ends the
+  # script with a failure, not a return: the installer runs it, and an `eezo upgrade` of a
+  # released 0.4.2 launcher runs the installer, and that old launcher moves the project to the
+  # release it reads from the version file unless the installer fails.
   newest="$(newest_eezo_version)"
   if [ -n "$newest" ] && version_below "$version" "$newest"; then
-    echo "the project in $PWD is on eezo $newest, newer than $version; it was left as it is"
-    return
+    echo "eezo: the project in $PWD is on eezo $newest, newer than $version; it was left as it is" >&2
+    exit 1
   fi
   # A pin shared through `EezoVersion.value` is not a quoted version on a line of build.sbt or
   # project/plugins.sbt, so the substitutions below cannot move it. Moving only sbt then leaves
@@ -744,7 +850,8 @@ bump_project() { # <version> <the sbt version that release names for an applicat
   # that is no literal in EezoVersion.scala, the release the project is on is not known, and the
   # project is left as it is too.
   shared="$(shared_pin)"
-  if [ -z "$(plugin_pin)" ] && names_plugin; then
+  plugin="$(plugin_declaration)"
+  if [ "$plugin" = unresolved ]; then
     if [ -z "$shared" ]; then
       echo "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command cannot read; the project was left as it is. To move it by hand, set that value to $version and project/build.properties to sbt.version=$2" >&2
       exit 1
@@ -758,10 +865,13 @@ bump_project() { # <version> <the sbt version that release names for an applicat
   if bump_sbt "$version" "$2"; then changed=1; fi
   for file in build.sbt project/plugins.sbt; do
     [ -f "$file" ] || continue
-    sed -E \
-      -e "s/(\"io\.eezo\" *%% *\"eezo[a-z-]*\" *% *)\"[^\"]+\"/\1\"$version\"/g" \
-      -e "s/(\"io\.eezo\" *% *\"sbt-eezo\" *% *)\"[^\"]+\"/\1\"$version\"/g" \
-      "$file" > "$file.eezo-upgrade"
+    # Only live text is rewritten, and the plugin line only when it is readable: any other plugin
+    # line was checked above and needs no rewrite.
+    patterns="$DEPENDENCY_PREFIX\"[^\"]+\""
+    if [ "$file" = project/plugins.sbt ] && [ "$plugin" = readable ]; then
+      patterns="$patterns"$'\n'"$PLUGIN_PREFIX\"[^\"]+\""
+    fi
+    SCAN_VERSION="$version" SCAN_PATTERNS="$patterns" rewrite_versions "$file" > "$file.eezo-upgrade"
     if cmp -s "$file" "$file.eezo-upgrade"; then
       rm -f "$file.eezo-upgrade"
     else
@@ -773,14 +883,9 @@ bump_project() { # <version> <the sbt version that release names for an applicat
   [ "$changed" -eq 1 ] || echo "the project in $PWD is already on eezo $version"
 }
 
-# Whether project/plugins.sbt adds `sbt-eezo` on a line that is not commented out.
-names_plugin() {
-  sed -E '/^[[:space:]]*\/\//d' project/plugins.sbt 2> /dev/null | grep -q '"io\.eezo" *% *"sbt-eezo"'
-}
-
 # The newest eezo version that the project in the current directory names: the dependencies and
 # the plugin as quoted versions, and the pin that `build.sbt` and project/plugins.sbt share when
-# they read `EezoVersion.value`. Commented out lines are skipped, as `plugin_pin` skips them; a
+# they read `EezoVersion.value`. Commented out text is skipped, as `live_text` skips it; a
 # version that reads as no number counts for nothing. Nothing when the project names none.
 newest_eezo_version() {
   local file found newest=""
@@ -789,8 +894,9 @@ newest_eezo_version() {
     if [ -z "$newest" ] || version_below "$newest" "$found"; then newest="$found"; fi
   done < <(
     for file in build.sbt project/plugins.sbt; do
-      sed -E '/^[[:space:]]*\/\//d' "$file" 2> /dev/null |
-        grep -oE '"io\.eezo" *%%? *"[a-z-]+" *% *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/' || true
+      live_text "$file" | tr '\n' ' ' |
+        { grep -oE "($DEPENDENCY_PREFIX|$PLUGIN_PREFIX)\"[^\"]+\"" || true; } |
+        sed -E 's/.*"([^"]+)"$/\1/'
     done
     shared_pin
   )
@@ -826,12 +932,6 @@ sbt_line() { # <sbt version>
   printf '%s\n' "$1" | sed -nE 's/^([0-9]+)\.([0-9]+)([^0-9].*)?$/\1.\2/p'
 }
 
-line_below() { # <line> <line>: whether the first is an older sbt line than the second
-  local major="${1%.*}" minor="${1#*.}" other_major="${2%.*}" other_minor="${2#*.}"
-  [ "$((10#$major))" -lt "$((10#$other_major))" ] ||
-    { [ "$((10#$major))" -eq "$((10#$other_major))" ] && [ "$((10#$minor))" -lt "$((10#$other_minor))" ]; }
-}
-
 # Moves `sbt.version` in project/build.properties to the sbt version the release names, when the
 # project is on an older sbt line than that one: sbt-eezo is built for sbt 2 alone, and a plugin
 # built on one sbt 2 line does not load on an older line, so a project left behind stops at load
@@ -843,20 +943,24 @@ line_below() { # <line> <line>: whether the first is an older sbt line than the 
 # file or no version in it to read. Returns 0 when it changed the file.
 bump_sbt() { # <eezo version> <the sbt version that release names for an application>
   local version="$1" wanted="$2" file=project/build.properties current floor line
+  # The key and the separators that java.util.Properties accepts after it: an equals sign or a
+  # colon, each with blanks around it, or blanks alone. The read and the write share it, so a
+  # line that one finds is a line the other replaces.
+  local key='^[[:space:]]*sbt\.version([[:space:]]*[=:][[:space:]]*|[[:space:]]+)'
   [ -f "$file" ] || return 1
   floor="$(sbt_line "$wanted")"
-  current="$(sed -nE 's/^[[:space:]]*sbt\.version[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$file" | tail -1)"
+  current="$(sed -nE "s/${key}([^[:space:]]+).*/\2/p" "$file" | tail -1)"
   line="$(sbt_line "$current")"
   [ -n "$floor" ] && [ -n "$line" ] || return 1
-  ! line_below "$floor" 2.0 || return 1
+  ! version_below "$floor" 2.0 || return 1
   case "$current" in
     "$floor".0-*) ;; # a prerelease of the first release of the floor line is below the floor
-    *) line_below "$line" "$floor" || return 1 ;;
+    *) version_below "$line" "$floor" || return 1 ;;
   esac
   # Both writes end the script with a message of their own: this runs in the condition of an `if`
   # in bump_project, where errexit is off, so a failed write would otherwise go on to say that the
   # file moved.
-  sed -E "s/^[[:space:]]*sbt\.version[[:space:]]*=.*/sbt.version=$wanted/" "$file" > "$file.eezo-upgrade" || {
+  sed -E "s/${key}.*/sbt.version=$wanted/" "$file" > "$file.eezo-upgrade" || {
     rm -f "$file.eezo-upgrade"
     echo "eezo: could not write $file" >&2
     exit 1

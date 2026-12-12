@@ -127,6 +127,29 @@ class UpgradeSuite extends FunSuite {
     assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
   }
 
+  Seq(
+    "a colon"                        -> "sbt.version: 1.13.1\n",
+    "a colon with no space after it" -> "sbt.version:1.13.1\n",
+    "a colon with spaces around it"  -> "sbt.version : 1.13.1\n",
+    "a space"                        -> "sbt.version 1.13.1\n",
+    "a tab"                          -> "sbt.version\t1.13.1\n"
+  ).foreach { case (separator, properties) =>
+    application(sbt = Some(properties)).test(
+      s"an sbt.version that $separator separates from its value is read and replaced, as java.util.Properties reads it"
+    ) { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(
+        run.out,
+        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n" +
+          "updated build.sbt to eezo 0.5.0\n" +
+          "updated project/plugins.sbt to eezo 0.5.0\n" +
+          "eezo 0.4.2 -> 0.5.0\n"
+      )
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+    }
+  }
+
   application(sbt = None).test(
     "an application with no build.properties gets none, as a missing plugins.sbt gets none"
   ) { app =>
@@ -275,12 +298,7 @@ class UpgradeSuite extends FunSuite {
         app.pin(unreadable)
         val run = app.upgrade(NewRelease)
         assertNotEquals(run.code, 0, run.out)
-        assertEquals(
-          run.err,
-          "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command " +
-            "cannot read; the project was left as it is. To move it by hand, set that value to " +
-            "0.5.0 and project/build.properties to sbt.version=2.1.2\n"
-        )
+        assertEquals(run.err, unreadablePluginMessage)
         assert(!run.out.contains("updated"), run.out)
         assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
         assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
@@ -289,23 +307,162 @@ class UpgradeSuite extends FunSuite {
         assertEquals(app.eezoVersionSource, unreadable)
     }
 
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a plugin declaration over two lines, with a version that the upgrade cannot read, stops it with the project unchanged"
+    ) { app =>
+      val split =
+        "addSbtPlugin(\"io.eezo\" %\n  \"sbt-eezo\" % sys.props(\"eezo.version\"))\n"
+      app.writePluginsSbt(split)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 1, run.out)
+      assertEquals(run.err, unreadablePluginMessage)
+      assertEquals(run.out, "")
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      assertEquals(app.buildSbt, buildSbt("0.4.2"))
+      assertEquals(app.pluginsSbt, split)
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a plugin declaration over two lines, with a version written as a literal, is read and moved with its layout kept"
+    ) { app =>
+      app.writePluginsSbt("addSbtPlugin(\"io.eezo\" %\n  \"sbt-eezo\" % \"0.4.2\")\n")
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+      assertEquals(app.pluginsSbt, "addSbtPlugin(\"io.eezo\" %\n  \"sbt-eezo\" % \"0.5.0\")\n")
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a trailing comment that quotes sbt-eezo is no second mention, so the plugin line is read and moved"
+    ) { app =>
+      app.writePluginsSbt(
+        "addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.4.2\") // was \"sbt-eezo\" 0.4.1\n"
+      )
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+      assertEquals(
+        app.pluginsSbt,
+        "addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.5.0\") // was \"sbt-eezo\" 0.4.1\n"
+      )
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test("two slashes inside a string literal do not start a comment") { app =>
+      val before =
+        "val repo = \"http://m.test\"; addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.4.2\")\n"
+      app.writePluginsSbt(before)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.pluginsSbt, before.replace("0.4.2", "0.5.0"))
+    }
+
+  application(sbt = Some("sbt.version=2.1.2\n"), eezo = "0.5.0")
+    .test(
+      "a plugin literal in a block comment above a live line that is current is left as it is, and no change is reported for it"
+    ) { app =>
+      val commented =
+        "/* addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.4.0\") */\n" + pluginsSbt("0.5.0")
+      app.writePluginsSbt(commented)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(!run.out.contains("updated project/plugins.sbt"), run.out)
+      assertEquals(app.pluginsSbt, commented)
+    }
+
+  application(sbt = Some("sbt.version=2.1.2\n"))
+    .test(
+      "a plugin literal in a block comment over several lines is not rewritten, the live line is"
+    ) { app =>
+      val comment = "/*\n addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.3.0\")\n*/\n"
+      app.writePluginsSbt(comment + pluginsSbt("0.4.2"))
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.pluginsSbt, comment + pluginsSbt("0.5.0"))
+    }
+
+  application(sbt = Some("sbt.version=2.1.2\n"))
+    .test("a dependency literal in a block comment is not rewritten, the live one is") { app =>
+      val comment = "/*\nlibraryDependencies += \"io.eezo\" %% \"eezo\" % \"0.3.0\"\n*/\n"
+      app.writeBuildSbt(comment + buildSbt("0.4.2"))
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.buildSbt, comment + buildSbt("0.5.0"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a dependency with tabs around its percent signs is moved, as the newest version check reads it"
+    ) { app =>
+      app.writeBuildSbt(
+        buildSbt("0.4.2") + "libraryDependencies += \"io.eezo\"\t%%\t\"eezo-http\"\t%\t\"0.4.2\"\n"
+      )
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(
+        app.buildSbt,
+        buildSbt("0.5.0") + "libraryDependencies += \"io.eezo\"\t%%\t\"eezo-http\"\t%\t\"0.5.0\"\n"
+      )
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test("a plugin declaration with tabs around its percent signs is read and moved") { app =>
+      app.writePluginsSbt("addSbtPlugin(\"io.eezo\"\t%\t\"sbt-eezo\"\t%\t\"0.4.2\")\n")
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+      assertEquals(app.pluginsSbt, "addSbtPlugin(\"io.eezo\"\t%\t\"sbt-eezo\"\t%\t\"0.5.0\")\n")
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"), sharedPin = true)
+    .test(
+      "a plugin literal inside a block comment is not the pin of the project, so the shared pin that the live line reads stops the upgrade"
+    ) { app =>
+      val commented =
+        "/*\naddSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.4.2\")\n*/\n" + sharedPluginsSbt
+      app.writePluginsSbt(commented)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 1, run.out)
+      assertEquals(
+        run.err,
+        "eezo: project/project/EezoVersion.scala pins eezo 0.4.2; set it to 0.5.0 by hand, " +
+          "then run eezo upgrade-project again\n"
+      )
+      assertEquals(run.out, "")
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      assertEquals(app.buildSbt, sharedBuildSbt)
+      assertEquals(app.pluginsSbt, commented)
+      assertEquals(app.eezoVersionSource, eezoVersionScala("0.4.2"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
+    .test(
+      "a plugin literal in a line comment above a shared pin that is current is left as it is, and no change is reported for it"
+    ) { app =>
+      val commented =
+        "// addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.4.2\")\n" + sharedPluginsSbt
+      app.writePluginsSbt(commented)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(!run.out.contains("updated project/plugins.sbt"), run.out)
+      assertEquals(app.pluginsSbt, commented)
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+    }
+
   application(
     sbt = Some("sbt.version=2.1.2\n"),
     eezo = "0.5.0",
     installer = Installer.Real,
     sharedPin = true
   ).test(
-    "the installer run by itself, pinned to an older release, leaves a shared pin on a newer eezo as it is"
+    "the installer run by itself, pinned to an older release, stops with a shared pin on a newer eezo as it is"
   ) { app =>
     val run = app.install(OldRelease)
-    assertEquals(run.code, 0, run.err)
-    assert(
-      run.out.linesIterator.exists(line =>
-        line.startsWith("the project in ") &&
-          line.endsWith(" is on eezo 0.5.0, newer than 0.4.2; it was left as it is")
-      ),
-      run.out
-    )
+    assertEquals(run.code, 1, run.out)
+    assertEquals(run.err, newerProjectMessage(app, "0.5.0", "0.4.2"))
     assertEquals(app.buildSbt, sharedBuildSbt)
     assertEquals(app.pluginsSbt, sharedPluginsSbt)
     assertEquals(app.eezoVersionSource, eezoVersionScala("0.5.0"))
@@ -358,17 +515,29 @@ class UpgradeSuite extends FunSuite {
     eezo = "0.5.0",
     installer = Installer.Real
   ).test(
-    "the installer run by itself, pinned to an older release, leaves an application on a newer eezo as it is"
+    "the installer run by itself, pinned to an older release, stops with an application on a newer eezo as it is"
   ) { app =>
     val run = app.install(OldRelease)
-    assertEquals(run.code, 0, run.err)
-    assert(
-      run.out.linesIterator.exists(line =>
-        line.startsWith("the project in ") &&
-          line.endsWith(" is on eezo 0.5.0, newer than 0.4.2; it was left as it is")
-      ),
-      run.out
-    )
+    assertEquals(run.code, 1, run.out)
+    assertEquals(run.err, newerProjectMessage(app, "0.5.0", "0.4.2"))
+    assertEquals(app.buildSbt, buildSbt("0.5.0"))
+    assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+  }
+
+  application(
+    sbt = Some("sbt.version=2.1.2\n"),
+    eezo = "0.5.0",
+    launcher = Launcher.Released042,
+    installer = Installer.Real
+  ).test(
+    "an eezo upgrade by the released 0.4.2 launcher stops when the installer refuses an older release, and does not move the project to it"
+  ) { app =>
+    val run = app.upgrade(OldRelease)
+    assertNotEquals(run.code, 0, run.out)
+    assertEquals(run.err, newerProjectMessage(app, "0.5.0", "0.4.2"))
+    assert(!run.out.contains("updated"), run.out)
+    assert(!run.out.contains("eezo 0.5.0 -> 0.4.2"), run.out)
     assertEquals(app.buildSbt, buildSbt("0.5.0"))
     assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
     assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
@@ -381,13 +550,8 @@ class UpgradeSuite extends FunSuite {
   ).test("the versions of an application are compared by number, so 0.10.0 is newer than 0.9.0") {
     app =>
       val run = app.install(Release("0.9.0", "2.1.2"))
-      assertEquals(run.code, 0, run.err)
-      assert(
-        run.out.linesIterator.exists(
-          _.endsWith(" is on eezo 0.10.0, newer than 0.9.0; it was left as it is")
-        ),
-        run.out
-      )
+      assertEquals(run.code, 1, run.out)
+      assertEquals(run.err, newerProjectMessage(app, "0.10.0", "0.9.0"))
       assertEquals(app.buildSbt, buildSbt("0.10.0"))
       assertEquals(app.pluginsSbt, pluginsSbt("0.10.0"))
   }
@@ -465,6 +629,15 @@ object UpgradeSuite {
     case FailsOnBuildProperties
   }
 
+  val unreadablePluginMessage: String =
+    "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command " +
+      "cannot read; the project was left as it is. To move it by hand, set that value to " +
+      "0.5.0 and project/build.properties to sbt.version=2.1.2\n"
+
+  def newerProjectMessage(app: Application, project: String, release: String): String =
+    s"eezo: the project in ${app.projectDirectory} is on eezo $project, newer than $release; " +
+      "it was left as it is\n"
+
   def buildSbt(eezo: String): String =
     s"""name         := "shop"
        |scalaVersion := "3.9.0"
@@ -506,6 +679,14 @@ object UpgradeSuite {
     def pluginsSbt: String = read(project.resolve("project/plugins.sbt"))
 
     def eezoVersionSource: String = read(project.resolve("project/project/EezoVersion.scala"))
+
+    def projectDirectory: Path = project.toRealPath()
+
+    def writePluginsSbt(source: String): Unit =
+      write(project.resolve("project/plugins.sbt"), source)
+
+    def writeBuildSbt(source: String): Unit =
+      write(project.resolve("build.sbt"), source)
 
     def pin(source: String): Unit =
       write(project.resolve("project/project/EezoVersion.scala"), source)
