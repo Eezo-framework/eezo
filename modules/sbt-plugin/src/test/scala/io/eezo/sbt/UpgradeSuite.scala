@@ -252,6 +252,66 @@ class UpgradeSuite extends FunSuite {
       assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
     }
 
+  application(sbt = Some("sbt.version=1.13.1\n"), sharedPin = true)
+    .test("a shared pin written without its type stops the upgrade as the typed one does") { app =>
+      app.pin("object EezoVersion { val value = \"0.4.2\" }\n")
+      val run = app.upgrade(NewRelease)
+      assertNotEquals(run.code, 0, run.out)
+      assertEquals(
+        run.err,
+        "eezo: project/project/EezoVersion.scala pins eezo 0.4.2; set it to 0.5.0 by hand, " +
+          "then run eezo upgrade-project again\n"
+      )
+      assert(!run.out.contains("updated"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      assertEquals(app.buildSbt, sharedBuildSbt)
+      assertEquals(app.pluginsSbt, sharedPluginsSbt)
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"), sharedPin = true)
+    .test("a plugin version that the upgrade cannot read stops it before the sbt version moves") {
+      app =>
+        val unreadable = "object EezoVersion { val value = sys.props(\"eezo.version\") }\n"
+        app.pin(unreadable)
+        val run = app.upgrade(NewRelease)
+        assertNotEquals(run.code, 0, run.out)
+        assertEquals(
+          run.err,
+          "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command " +
+            "cannot read; the project was left as it is. To move it by hand, set that value to " +
+            "0.5.0 and project/build.properties to sbt.version=2.1.2\n"
+        )
+        assert(!run.out.contains("updated"), run.out)
+        assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
+        assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+        assertEquals(app.buildSbt, sharedBuildSbt)
+        assertEquals(app.pluginsSbt, sharedPluginsSbt)
+        assertEquals(app.eezoVersionSource, unreadable)
+    }
+
+  application(
+    sbt = Some("sbt.version=2.1.2\n"),
+    eezo = "0.5.0",
+    installer = Installer.Real,
+    sharedPin = true
+  ).test(
+    "the installer run by itself, pinned to an older release, leaves a shared pin on a newer eezo as it is"
+  ) { app =>
+    val run = app.install(OldRelease)
+    assertEquals(run.code, 0, run.err)
+    assert(
+      run.out.linesIterator.exists(line =>
+        line.startsWith("the project in ") &&
+          line.endsWith(" is on eezo 0.5.0, newer than 0.4.2; it was left as it is")
+      ),
+      run.out
+    )
+    assertEquals(app.buildSbt, sharedBuildSbt)
+    assertEquals(app.pluginsSbt, sharedPluginsSbt)
+    assertEquals(app.eezoVersionSource, eezoVersionScala("0.5.0"))
+    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+  }
+
   application(sbt = Some("sbt.version=2.1.0\n"), mv = Mv.FailsOnBuildProperties)
     .test(
       "a pin that is already compatible succeeds although build.properties could not be written"
@@ -446,6 +506,9 @@ object UpgradeSuite {
     def pluginsSbt: String = read(project.resolve("project/plugins.sbt"))
 
     def eezoVersionSource: String = read(project.resolve("project/project/EezoVersion.scala"))
+
+    def pin(source: String): Unit =
+      write(project.resolve("project/project/EezoVersion.scala"), source)
 
     def comment(line: String): Unit = {
       val file = project.resolve("build.sbt")

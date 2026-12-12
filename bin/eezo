@@ -198,7 +198,7 @@ plugin_pin() {
 # The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
 # project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none.
 shared_pin() {
-  sed -nE '/^[[:space:]]*\/\//d; s/.*val value: *String *= *"([^"]+)".*/\1/p' project/project/EezoVersion.scala 2> /dev/null | tail -1 || true
+  sed -nE '/^[[:space:]]*\/\//d; s/.*val value *(: *String)? *= *"([^"]+)".*/\2/p' project/project/EezoVersion.scala 2> /dev/null | tail -1 || true
 }
 
 # Whether the project in the current directory is on the given eezo release or a later one: the
@@ -740,11 +740,18 @@ bump_project() { # <version> <the sbt version that release names for an applicat
   # project/plugins.sbt, so the substitutions below cannot move it. Moving only sbt then leaves
   # the old plugin on an sbt it does not run on, and the command would still say it succeeded.
   # A pin newer than the release never gets here, since newest_eezo_version counts it and the
-  # check above leaves the project as it is.
+  # check above leaves the project as it is. When the plugin line takes its version from a value
+  # that is no literal in EezoVersion.scala, the release the project is on is not known, and the
+  # project is left as it is too.
   shared="$(shared_pin)"
-  if [ -z "$(plugin_pin)" ] && [ -n "$shared" ] && [ "$shared" != "$version" ]; then
-    echo "eezo: project/project/EezoVersion.scala pins eezo $shared; set it to $version by hand, then run eezo upgrade-project again" >&2
-    exit 1
+  if [ -z "$(plugin_pin)" ] && names_plugin; then
+    if [ -z "$shared" ]; then
+      echo "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command cannot read; the project was left as it is. To move it by hand, set that value to $version and project/build.properties to sbt.version=$2" >&2
+      exit 1
+    elif [ "$shared" != "$version" ]; then
+      echo "eezo: project/project/EezoVersion.scala pins eezo $shared; set it to $version by hand, then run eezo upgrade-project again" >&2
+      exit 1
+    fi
   fi
   # The sbt version goes first: its write can end the script, and a project on the old sbt with
   # the new plugin does not load, while one on the new sbt with the old plugin still does.
@@ -764,6 +771,11 @@ bump_project() { # <version> <the sbt version that release names for an applicat
     fi
   done
   [ "$changed" -eq 1 ] || echo "the project in $PWD is already on eezo $version"
+}
+
+# Whether project/plugins.sbt adds `sbt-eezo` on a line that is not commented out.
+names_plugin() {
+  sed -E '/^[[:space:]]*\/\//d' project/plugins.sbt 2> /dev/null | grep -q '"io\.eezo" *% *"sbt-eezo"'
 }
 
 # The newest eezo version that the project in the current directory names: the dependencies and

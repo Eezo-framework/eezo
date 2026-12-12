@@ -168,7 +168,10 @@ the command's answer and not a build failure:
   `project/project/EezoVersion.scala` as the site does, has no quoted version for it to
   rewrite. When that file pins an older release, `upgrade` and the installer stop with exit code
   1 before they touch `project/build.properties`, and name the file and the release to set
-  by hand; run `eezo upgrade-project` again after that edit. It prints one line for each file it changes. In a checkout of the repository, `.eezo-version` at its root
+  by hand; run `eezo upgrade-project` again after that edit. When the plugin line takes its
+  version from a value that is no literal in that file, a system property for example, they
+  cannot tell which release the project is on: they stop with exit code 1, leave the project
+  as it is, and name the eezo version and the `sbt.version` to set by hand. It prints one line for each file it changes. In a checkout of the repository, `.eezo-version` at its root
   wins, written by
   `sbt publishLocalForExample` with the locally published version, and `sbt.version` comes from
   `examples/project/build.properties`; `upgrade` refuses to run there.
