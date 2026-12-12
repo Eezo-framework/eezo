@@ -39,7 +39,7 @@ TaskKey[Unit]("providedDatabaseGetsTheDatabaseStore") :=
 TaskKey[Unit]("optionalDatabaseGetsTheDatabaseStore") :=
   demand("optional", table(optional).value, databaseStore = true)
 
-TaskKey[Unit]("databaseOfASiblingGetsTheDatabaseStore") :=
+TaskKey[Unit]("databaseOfASiblingThatDoesNotCompileGetsTheDatabaseStore") :=
   demand("sibling", table(sibling).value, databaseStore = true)
 
 TaskKey[Unit]("databaseOfTheTestsAloneGetsTheMemoryStore") :=

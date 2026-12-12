@@ -5,66 +5,116 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption}
 import java.util.concurrent.TimeUnit
 
-import munit.FunSuite
+import scala.concurrent.Await
+import scala.concurrent.duration._
+
+import munit.{FunSuite, TestOptions}
 
 class UpgradeSuite extends FunSuite {
 
   import UpgradeSuite._
 
-  test("an application on sbt 1 is moved to the sbt that the release names") {
-    val app = application(sbt = Some("sbt.version=1.13.1\n"))
-    val run = app.upgrade(NewRelease)
-    assertEquals(run.code, 0, run.err)
-    assertEquals(
-      run.out,
-      "updated build.sbt to eezo 0.5.0\n" +
-        "updated project/plugins.sbt to eezo 0.5.0\n" +
-        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n" +
-        "eezo 0.4.2 -> 0.5.0\n"
+  private def application(
+      sbt: Option[String],
+      eezo: String = "0.4.2",
+      launcher: Launcher = Launcher.Current,
+      installer: Installer = Installer.Stub,
+      mv: Mv = Mv.System
+  ): FunFixture[Application] =
+    FunFixture[Application](
+      setup = _ => create(sbt, eezo, launcher, installer, mv),
+      teardown = _.delete()
     )
-    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
-    assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
-    assertEquals(app.buildSbt, buildSbt("0.5.0"))
+
+  test(
+    "the fixture removes the directory of its application, so repeated runs leave nothing behind"
+  ) {
+    val fixture = application(sbt = Some("sbt.version=1.13.1\n"))
+    val app     = Await.result(fixture.setup(TestOptions("teardown")), 10.seconds)
+    app.upgrade(NewRelease)
+    assert(Files.exists(app.root), "the application is missing before the teardown")
+    fixture.teardown(app)
+    assert(!Files.exists(app.root), s"${app.root} is still on disk after the teardown")
   }
 
-  test("an application on sbt 2.0 is moved, because the plugin does not load there") {
-    val app = application(sbt = Some("sbt.version=2.0.6\n"))
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test("an application on sbt 1 is moved to the sbt that the release names") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(
+        run.out,
+        "updated build.sbt to eezo 0.5.0\n" +
+          "updated project/plugins.sbt to eezo 0.5.0\n" +
+          "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n" +
+          "eezo 0.4.2 -> 0.5.0\n"
+      )
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+      assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+      assertEquals(app.buildSbt, buildSbt("0.5.0"))
+    }
+
+  application(sbt = Some("sbt.version=2.0.6\n"))
+    .test("an application on sbt 2.0 is moved, because the plugin does not load there") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(
+        run.out.contains(
+          "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 2.0.6\n"
+        ),
+        run.out
+      )
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+    }
+
+  application(sbt = Some("sbt.version=2.1.0\n"))
+    .test("an application on the sbt line of the release keeps its own sbt version") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(!run.out.contains("build.properties"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.0\n"))
+    }
+
+  application(sbt = Some("sbt.version=2.2.0\n"))
+    .test("an application on a later sbt than the release names is never lowered") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(!run.out.contains("build.properties"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=2.2.0\n"))
+    }
+
+  application(sbt = Some("# pinned\nsbt.version = 1.9.9\nsbt.color=always\n")).test(
+    "the other lines of build.properties stay, and spaces around the equals sign are read"
+  ) { app =>
+    val run = app.upgrade(NewRelease)
+    assertEquals(run.code, 0, run.err)
+    assertEquals(app.buildProperties, Some("# pinned\nsbt.version=2.1.2\nsbt.color=always\n"))
+  }
+
+  application(sbt = Some("  sbt.version = 1.13.1\n")).test(
+    "an sbt.version indented with spaces is read and replaced, as a properties file allows"
+  ) { app =>
     val run = app.upgrade(NewRelease)
     assertEquals(run.code, 0, run.err)
     assert(
       run.out.contains(
-        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 2.0.6\n"
+        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n"
       ),
       run.out
     )
     assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
   }
 
-  test("an application on the sbt line of the release keeps its own sbt version") {
-    val app = application(sbt = Some("sbt.version=2.1.0\n"))
+  application(sbt = Some("\tsbt.version=1.13.1\n")).test(
+    "an sbt.version indented with a tab is read and replaced too"
+  ) { app =>
     val run = app.upgrade(NewRelease)
     assertEquals(run.code, 0, run.err)
-    assert(!run.out.contains("build.properties"), run.out)
-    assertEquals(app.buildProperties, Some("sbt.version=2.1.0\n"))
+    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
   }
 
-  test("an application on a later sbt than the release names is never lowered") {
-    val app = application(sbt = Some("sbt.version=2.2.0\n"))
-    val run = app.upgrade(NewRelease)
-    assertEquals(run.code, 0, run.err)
-    assert(!run.out.contains("build.properties"), run.out)
-    assertEquals(app.buildProperties, Some("sbt.version=2.2.0\n"))
-  }
-
-  test("the other lines of build.properties stay, and spaces around the equals sign are read") {
-    val app = application(sbt = Some("# pinned\nsbt.version = 1.9.9\nsbt.color=always\n"))
-    val run = app.upgrade(NewRelease)
-    assertEquals(run.code, 0, run.err)
-    assertEquals(app.buildProperties, Some("# pinned\nsbt.version=2.1.2\nsbt.color=always\n"))
-  }
-
-  test("an application with no build.properties gets none, as a missing plugins.sbt gets none") {
-    val app = application(sbt = None)
+  application(sbt = None).test(
+    "an application with no build.properties gets none, as a missing plugins.sbt gets none"
+  ) { app =>
     val run = app.upgrade(NewRelease)
     assertEquals(run.code, 0, run.err)
     assertEquals(
@@ -76,57 +126,123 @@ class UpgradeSuite extends FunSuite {
     assertEquals(app.buildProperties, None)
   }
 
-  test("a build.properties with no sbt.version line is left as it is") {
-    val app = application(sbt = Some("sbt.color=always\n"))
+  application(sbt = Some("sbt.color=always\n"))
+    .test("a build.properties with no sbt.version line is left as it is") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(!run.out.contains("build.properties"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.color=always\n"))
+    }
+
+  application(sbt = Some("sbt.version=latest\n"))
+    .test("an sbt.version that is not a version is left as it is") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(!run.out.contains("build.properties"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=latest\n"))
+    }
+
+  application(sbt = Some("sbt.version=1.5.8\n"), eezo = "0.4.1")
+    .test("a release that still supports sbt 1 moves no sbt version") { app =>
+      val run = app.upgrade(OldRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(
+        run.out,
+        "updated build.sbt to eezo 0.4.2\n" +
+          "updated project/plugins.sbt to eezo 0.4.2\n" +
+          "eezo 0.4.2 is the latest release; the command line is up to date.\n"
+      )
+      assertEquals(app.buildProperties, Some("sbt.version=1.5.8\n"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test("a second upgrade changes nothing and says that the project is on the release") { app =>
+      assertEquals(app.upgrade(NewRelease).code, 0)
+      val files = (app.buildSbt, app.pluginsSbt, app.buildProperties)
+      val again = app.upgrade(NewRelease)
+      assertEquals(again.code, 0, again.err)
+      assert(again.out.contains(" is already on eezo 0.5.0\n"), again.out)
+      assert(!again.out.contains("updated"), again.out)
+      assertEquals((app.buildSbt, app.pluginsSbt, app.buildProperties), files)
+    }
+
+  application(sbt = Some("sbt.version=2.1.2\n"))
+    .test("an sbt version moved by hand before the upgrade is not reported as a change") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(
+        run.out,
+        "updated build.sbt to eezo 0.5.0\n" +
+          "updated project/plugins.sbt to eezo 0.5.0\n" +
+          "eezo 0.4.2 -> 0.5.0\n"
+      )
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a temporary file that cannot be written fails the upgrade, and the sbt version is not reported moved"
+    ) { app =>
+      app.occupyTemporaryFile()
+      val run = app.upgrade(NewRelease)
+      assertNotEquals(run.code, 0, run.out)
+      assert(run.err.contains("eezo: could not write project/build.properties\n"), run.err)
+      assert(!run.out.contains("updated project/build.properties"), run.out)
+      assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"), mv = Mv.FailsOnBuildProperties)
+    .test(
+      "a build.properties that cannot be replaced fails the upgrade, and the sbt version is not reported moved"
+    ) { app =>
+      val run = app.upgrade(NewRelease)
+      assertNotEquals(run.code, 0, run.out)
+      assert(run.err.contains("eezo: could not replace project/build.properties\n"), run.err)
+      assert(!run.out.contains("updated project/build.properties"), run.out)
+      assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+    }
+
+  application(sbt = Some("sbt.version=2.1.0\n"), mv = Mv.FailsOnBuildProperties)
+    .test(
+      "a pin that is already compatible succeeds although build.properties could not be written"
+    ) { app =>
+      app.occupyTemporaryFile()
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.0\n"))
+    }
+
+  application(
+    sbt = Some("sbt.version=1.13.1\n"),
+    launcher = Launcher.Released042,
+    installer = Installer.Real
+  ).test("one eezo upgrade by the released 0.4.2 launcher moves the sbt version too") { app =>
     val run = app.upgrade(NewRelease)
     assertEquals(run.code, 0, run.err)
-    assert(!run.out.contains("build.properties"), run.out)
-    assertEquals(app.buildProperties, Some("sbt.color=always\n"))
-  }
-
-  test("an sbt.version that is not a version is left as it is") {
-    val app = application(sbt = Some("sbt.version=latest\n"))
-    val run = app.upgrade(NewRelease)
-    assertEquals(run.code, 0, run.err)
-    assert(!run.out.contains("build.properties"), run.out)
-    assertEquals(app.buildProperties, Some("sbt.version=latest\n"))
-  }
-
-  test("a release that still supports sbt 1 moves no sbt version") {
-    val app = application(sbt = Some("sbt.version=1.5.8\n"), eezo = "0.4.1")
-    val run = app.upgrade(OldRelease)
-    assertEquals(run.code, 0, run.err)
-    assertEquals(
-      run.out,
-      "updated build.sbt to eezo 0.4.2\n" +
-        "updated project/plugins.sbt to eezo 0.4.2\n" +
-        "eezo 0.4.2 is the latest release; the command line is up to date.\n"
+    assert(
+      run.out.contains(
+        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n"
+      ),
+      run.out
     )
-    assertEquals(app.buildProperties, Some("sbt.version=1.5.8\n"))
+    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+    assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+    assertEquals(app.buildSbt, buildSbt("0.5.0"))
   }
 
-  test("a second upgrade changes nothing and says that the project is on the release") {
-    val app = application(sbt = Some("sbt.version=1.13.1\n"))
-    assertEquals(app.upgrade(NewRelease).code, 0)
-    val files = (app.buildSbt, app.pluginsSbt, app.buildProperties)
-    val again = app.upgrade(NewRelease)
-    assertEquals(again.code, 0, again.err)
-    assert(again.out.contains(" is already on eezo 0.5.0\n"), again.out)
-    assert(!again.out.contains("updated"), again.out)
-    assertEquals((app.buildSbt, app.pluginsSbt, app.buildProperties), files)
-  }
-
-  test("an sbt version moved by hand before the upgrade is not reported as a change") {
-    val app = application(sbt = Some("sbt.version=2.1.2\n"))
-    val run = app.upgrade(NewRelease)
-    assertEquals(run.code, 0, run.err)
-    assertEquals(
-      run.out,
-      "updated build.sbt to eezo 0.5.0\n" +
-        "updated project/plugins.sbt to eezo 0.5.0\n" +
-        "eezo 0.4.2 -> 0.5.0\n"
-    )
-  }
+  application(sbt = Some("sbt.version=1.13.1\n"), installer = Installer.Real)
+    .test("the installer moves the project once when the launcher that runs is the current one") {
+      app =>
+        val run = app.upgrade(NewRelease)
+        assertEquals(run.code, 0, run.err)
+        assertEquals(
+          run.out.linesIterator.count(_.startsWith("updated project/build.properties")),
+          1,
+          run.out
+        )
+        assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+    }
 }
 
 object UpgradeSuite {
@@ -137,6 +253,26 @@ object UpgradeSuite {
   val OldRelease: Release = Release("0.4.2", "1.13.1")
 
   final case class Run(code: Int, out: String, err: String)
+
+  enum Launcher {
+
+    case Current
+
+    case Released042
+  }
+
+  enum Installer {
+
+    case Stub
+
+    case Real
+  }
+
+  enum Mv {
+    case System
+
+    case FailsOnBuildProperties
+  }
 
   def buildSbt(eezo: String): String =
     s"""name         := "shop"
@@ -151,7 +287,7 @@ object UpgradeSuite {
     s"""addSbtPlugin("io.eezo" % "sbt-eezo" % "$eezo")
        |""".stripMargin
 
-  final class Application(root: Path) {
+  final class Application(val root: Path, installer: Installer) {
 
     private val project = root.resolve("project")
     private val home    = root.resolve("home")
@@ -164,17 +300,53 @@ object UpgradeSuite {
       if (Files.exists(file)) Some(read(file)) else None
     }
 
+    def delete(): Unit = {
+      val walk = Files.walk(root)
+      try walk.sorted(java.util.Comparator.reverseOrder[Path]()).forEach(path => Files.delete(path))
+      finally walk.close()
+    }
+
+    def occupyTemporaryFile(): Unit = {
+      Files.createDirectory(project.resolve("project/build.properties.eezo-upgrade"))
+      ()
+    }
+
     def upgrade(release: Release): Run = {
-      write(
-        root.resolve("installer"),
-        s"""cat > "$$EEZO_HOME/eezo-version" <<EOF
-           |version=${release.eezo}
-           |scalaVersion=3.9.0
-           |jdkFloor=25
-           |sbt.version=${release.sbt}
-           |EOF
-           |""".stripMargin
-      )
+      installer match {
+        case Installer.Stub =>
+          write(
+            root.resolve("installer"),
+            s"""cat > "$$EEZO_HOME/eezo-version" <<EOF
+               |version=${release.eezo}
+               |scalaVersion=3.9.0
+               |jdkFloor=25
+               |sbt.version=${release.sbt}
+               |EOF
+               |""".stripMargin
+          )
+        case Installer.Real =>
+          Files.copy(installScript, root.resolve("installer"), StandardCopyOption.REPLACE_EXISTING)
+          write(
+            root.resolve("metadata"),
+            s"<metadata><versioning><release>${release.eezo}</release></versioning></metadata>\n"
+          )
+          write(
+            root.resolve("pom"),
+            s"""<project>
+               |<properties>
+               |<eezo.jdkFloor>25</eezo.jdkFloor>
+               |<eezo.sbtVersion>${release.sbt}</eezo.sbtVersion>
+               |</properties>
+               |<dependencies>
+               |<dependency>
+               |<artifactId>scala3-library_3</artifactId>
+               |<version>3.9.0</version>
+               |</dependency>
+               |</dependencies>
+               |</project>
+               |""".stripMargin
+          )
+      }
       val out     = root.resolve("stdout").toFile
       val err     = root.resolve("stderr").toFile
       val builder = new ProcessBuilder(root.resolve("launcher/bin/eezo").toString, "upgrade")
@@ -184,6 +356,9 @@ object UpgradeSuite {
         .redirectError(err)
       builder.environment().put("PATH", s"${root.resolve("bin")}:/usr/bin:/bin")
       builder.environment().put("EEZO_HOME", home.toString)
+      builder.environment().put("EEZO_BIN", root.resolve("launcher/bin").toString)
+      builder.environment().put("EEZO_SITE", "http://site.test")
+      builder.environment().put("EEZO_MAVEN", "http://maven.test")
       val process = builder.start()
       if (!process.waitFor(60, TimeUnit.SECONDS)) {
         process.destroyForcibly().waitFor()
@@ -193,21 +368,76 @@ object UpgradeSuite {
     }
   }
 
-  def application(sbt: Option[String], eezo: String = "0.4.2"): Application = {
+  def create(
+      sbt: Option[String],
+      eezo: String = "0.4.2",
+      launcher: Launcher = Launcher.Current,
+      installer: Installer = Installer.Stub,
+      mv: Mv = Mv.System
+  ): Application = {
     val root    = Files.createTempDirectory("eezo-upgrade")
     val bin     = Files.createDirectory(root.resolve("bin"))
     val home    = Files.createDirectory(root.resolve("home"))
     val project = Files.createDirectories(root.resolve("project/project")).getParent
     val copy    = Files.createDirectories(root.resolve("launcher/bin")).resolve("eezo")
-    Files.copy(DeployPreflightSuite.launcher.toPath, copy, StandardCopyOption.COPY_ATTRIBUTES)
+    launcher match {
+      case Launcher.Current =>
+        Files.copy(DeployPreflightSuite.launcher.toPath, copy, StandardCopyOption.COPY_ATTRIBUTES)
+      case Launcher.Released042 =>
+        val released = getClass.getResourceAsStream("/launcher-0.4.2/eezo")
+        try Files.copy(released, copy)
+        finally released.close()
+        if (!copy.toFile.setExecutable(true))
+          throw new AssertionError(s"cannot make $copy executable")
+    }
+    Files.copy(DeployPreflightSuite.launcher.toPath, root.resolve("current-launcher"))
     write(home.resolve("eezo-version"), "version=0.4.2\n")
     write(project.resolve("build.sbt"), buildSbt(eezo))
     write(project.resolve("project/plugins.sbt"), pluginsSbt(eezo))
     sbt.foreach(write(project.resolve("project/build.properties"), _))
-    val curl = bin.resolve("curl")
-    write(curl, s"#!/bin/sh\ncat '${root.resolve("installer")}'\n")
-    if (!curl.toFile.setExecutable(true)) throw new AssertionError(s"cannot make $curl executable")
-    new Application(root)
+    executable(
+      bin.resolve("curl"),
+      s"""#!/bin/sh
+         |url=""; out=""
+         |while [ $$# -gt 0 ]; do
+         |  case "$$1" in -o) out="$$2"; shift ;; http*) url="$$1" ;; esac
+         |  shift
+         |done
+         |case "$$url" in
+         |  */install/eezo) src='${root.resolve("current-launcher")}' ;;
+         |  */install) src='${root.resolve("installer")}' ;;
+         |  */maven-metadata.xml) src='${root.resolve("metadata")}' ;;
+         |  *.pom) src='${root.resolve("pom")}' ;;
+         |  *) exit 22 ;;
+         |esac
+         |if [ -n "$$out" ]; then cat "$$src" > "$$out"; else cat "$$src"; fi
+         |""".stripMargin
+    )
+    executable(bin.resolve("java"), "#!/bin/sh\necho 'openjdk version \"25.0.1\" 2026-01-20' >&2\n")
+    executable(bin.resolve("sbt"), "#!/bin/sh\nexit 0\n")
+    mv match {
+      case Mv.System                 => ()
+      case Mv.FailsOnBuildProperties =>
+        executable(
+          bin.resolve("mv"),
+          """#!/bin/sh
+            |for argument in "$@"; do
+            |  case "$argument" in project/build.properties) exit 1 ;; esac
+            |done
+            |exec /bin/mv "$@"
+            |""".stripMargin
+        )
+    }
+    new Application(root, installer)
+  }
+
+  private lazy val installScript: Path =
+    DeployPreflightSuite.launcher.toPath.getParent.getParent
+      .resolve("site/src/main/resources/assets/install.sh")
+
+  private def executable(path: Path, text: String): Unit = {
+    write(path, text)
+    if (!path.toFile.setExecutable(true)) throw new AssertionError(s"cannot make $path executable")
   }
 
   private def write(path: Path, text: String): Unit = {

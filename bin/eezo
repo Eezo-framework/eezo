@@ -671,7 +671,11 @@ MSG
 # upgrade — the installer again, which asks Maven Central for the latest release, records it and
 # replaces this script; then the project in the current directory, if there is one, is moved to
 # that release. The installer swaps the script in with a rename, so the bash reading this file
-# keeps the old inode and finishes cleanly.
+# keeps the old inode and finishes cleanly. That is also why the installer, and not this script,
+# moves the project: what runs after the swap is the code of the launcher the user started, which
+# is an older one for every user who upgrades, and an older launcher moves the eezo versions of a
+# project and knows no sbt version. The installer calls `eezo upgrade-project` on the launcher it
+# has just put in place, so one `eezo upgrade` moves both whichever launcher ran it.
 # ---------------------------------------------------------------------------------------------
 
 EEZO_SITE="${EEZO_SITE:-https://eezo.io}"
@@ -689,13 +693,21 @@ upgrade() {
   # that release names for an application.
   read_version_file
   after="$EEZO_VERSION"
-  if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
-    bump_project "$after" "$SBT_VERSION"
-  fi
+  upgrade_project
   if [ "$before" = "$after" ]; then
     echo "eezo $after is the latest release; the command line is up to date."
   else
     echo "eezo ${before:-?} -> $after"
+  fi
+}
+
+# Moves the project in the current directory to the release the installer recorded, when there is
+# one: the sbt version is the one that release names for an application. The installer runs it
+# through `eezo upgrade-project`, and `upgrade` runs it again, which changes nothing and says so.
+upgrade_project() {
+  read_version_file
+  if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
+    bump_project "$EEZO_VERSION" "$SBT_VERSION"
   fi
 }
 
@@ -746,13 +758,23 @@ bump_sbt() { # <eezo version> <the sbt version that release names for an applica
   local version="$1" wanted="$2" file=project/build.properties current floor line
   [ -f "$file" ] || return 1
   floor="$(sbt_line "$wanted")"
-  current="$(sed -nE 's/^sbt\.version[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$file" | tail -1)"
+  current="$(sed -nE 's/^[[:space:]]*sbt\.version[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$file" | tail -1)"
   line="$(sbt_line "$current")"
   [ -n "$floor" ] && [ -n "$line" ] || return 1
   ! line_below "$floor" 2.0 || return 1
   line_below "$line" "$floor" || return 1
-  sed -E "s/^sbt\.version[[:space:]]*=.*/sbt.version=$wanted/" "$file" > "$file.eezo-upgrade"
-  mv "$file.eezo-upgrade" "$file"
+  # Both writes end the script with a message of their own: this runs in the condition of an `if`
+  # in bump_project, where errexit is off, so a failed write would otherwise go on to say that the
+  # file moved.
+  sed -E "s/^[[:space:]]*sbt\.version[[:space:]]*=.*/sbt.version=$wanted/" "$file" > "$file.eezo-upgrade" || {
+    rm -f "$file.eezo-upgrade"
+    echo "eezo: could not write $file" >&2
+    exit 1
+  }
+  mv "$file.eezo-upgrade" "$file" || {
+    echo "eezo: could not replace $file" >&2
+    exit 1
+  }
   echo "updated $file to sbt $wanted: eezo $version needs sbt $floor or later, and the project was on sbt $current"
 }
 
@@ -1474,6 +1496,11 @@ case "$cmd" in
     ;;
   upgrade)
     upgrade
+    ;;
+  # Not in the usage: the installer calls it, so that the project moves with the launcher it has
+  # just installed. A user runs `eezo upgrade`.
+  upgrade-project)
+    upgrade_project
     ;;
   # The schema commands, one namespace forwarded whole: `eezo db sync --apply` is
   # `run db sync --apply`, and `eezo db` alone is the application's own list of them.

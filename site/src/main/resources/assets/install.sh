@@ -10,7 +10,9 @@
 #   2. checks for a JDK at that floor or newer and for sbt, and says what is missing;
 #   3. records the four in ~/.eezo/eezo-version, which is where `eezo new` reads the versions
 #      it writes into a scaffold;
-#   4. downloads the launcher to ~/.local/bin/eezo.
+#   4. downloads the launcher to ~/.local/bin/eezo;
+#   5. when the current directory holds an eezo application, moves that application to the
+#      release, with the launcher just downloaded.
 #
 # eezo itself comes from Maven Central when a scaffolded application first builds; nothing is
 # compiled here. Run it again, or `eezo upgrade`, to move to a newer release. EEZO_VERSION pins
@@ -117,6 +119,13 @@ head -n 1 "$EEZO_BIN/eezo.tmp" | grep -q '^#!' || { rm -f "$EEZO_BIN/eezo.tmp"; 
 mv "$EEZO_BIN/eezo.tmp" "$EEZO_BIN/eezo"
 chmod +x "$EEZO_BIN/eezo"
 ok "installed $EEZO_BIN/eezo"
+
+# 5. the application in this directory, if there is one. The new launcher does it, and not the one
+#    that started `eezo upgrade`: that one is the old file still, and it knows only what its own
+#    release knew, which for an upgrade across the move to sbt 2 is not the sbt version.
+if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
+  "$EEZO_BIN/eezo" upgrade-project
+fi
 
 case ":$PATH:" in
   *":$EEZO_BIN:"*) ;;
