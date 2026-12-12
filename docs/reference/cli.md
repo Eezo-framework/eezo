@@ -161,8 +161,14 @@ the command's answer and not a build failure:
   `project/plugins.sbt` of the current directory, when they name an eezo artifact. It also sets
   the `sbt.version` of `project/build.properties` to the recorded `sbt.version`, when the
   application is on an older sbt line than the release, 2.0 against 2.1 for example. It never
-  lowers an `sbt.version`, and it moves none when the release itself is on sbt 1. It prints one
-  line for each file it changes. In a checkout of the repository, `.eezo-version` at its root
+  lowers an `sbt.version`, and it moves none when the release itself is on sbt 1. It never
+  lowers an eezo version either: the installer run alone in an application directory with an
+  older pinned release, `EEZO_VERSION=0.4.2` for an application on 0.5.0, leaves the application
+  as it is and says so. A project that reads its eezo version from `EezoVersion.value`, set in
+  `project/project/EezoVersion.scala` as the site does, has no quoted version for it to
+  rewrite. When that file pins an older release, `upgrade` and the installer stop with exit code
+  1 before they touch `project/build.properties`, and name the file and the release to set
+  by hand; run `eezo upgrade-project` again after that edit. It prints one line for each file it changes. In a checkout of the repository, `.eezo-version` at its root
   wins, written by
   `sbt publishLocalForExample` with the locally published version, and `sbt.version` comes from
   `examples/project/build.properties`; `upgrade` refuses to run there.

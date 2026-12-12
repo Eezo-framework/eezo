@@ -189,6 +189,18 @@ forward_live() {
 
 DEV_CONSOLE_SINCE="0.4.0"
 
+# The `sbt-eezo` version that project/plugins.sbt pins as a literal; nothing when that line
+# reads `EezoVersion.value`. Commented out lines are skipped and the last pin wins.
+plugin_pin() {
+  sed -nE '/^[[:space:]]*\/\//d; s/.*"io\.eezo" *% *"sbt-eezo" *% *"([^"]+)".*/\1/p' project/plugins.sbt 2> /dev/null | tail -1 || true
+}
+
+# The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
+# project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none.
+shared_pin() {
+  sed -nE '/^[[:space:]]*\/\//d; s/.*val value: *String *= *"([^"]+)".*/\1/p' project/project/EezoVersion.scala 2> /dev/null | tail -1 || true
+}
+
 # Whether the project in the current directory is on the given eezo release or a later one: the
 # `sbt-eezo` version it pins, a literal in project/plugins.sbt or, when that line reads
 # `EezoVersion.value`, the literal in project/project/EezoVersion.scala. Commented out lines are
@@ -197,9 +209,8 @@ DEV_CONSOLE_SINCE="0.4.0"
 # that pins neither way (the examples build reads `.eezo-version`) is taken to be current.
 pinned_since() { # pinned_since <release>
   local pinned
-  pinned="$(sed -nE '/^[[:space:]]*\/\//d; s/.*"io\.eezo" *% *"sbt-eezo" *% *"([^"]+)".*/\1/p' project/plugins.sbt 2> /dev/null | tail -1)"
-  [ -n "$pinned" ] ||
-    pinned="$(sed -nE '/^[[:space:]]*\/\//d; s/.*val value: *String *= *"([^"]+)".*/\1/p' project/project/EezoVersion.scala 2> /dev/null | tail -1)"
+  pinned="$(plugin_pin)"
+  [ -n "$pinned" ] || pinned="$(shared_pin)"
   [ -n "$pinned" ] || return 0
   case "$pinned" in *+*) return 0 ;; esac
   [ "$(printf '%s\n%s\n' "$1" "$pinned" | sort -V | head -1)" = "$1" ]
@@ -713,10 +724,31 @@ upgrade_project() {
 
 # Rewrites the version on every eezo dependency and on the sbt plugin line in the current
 # project. Only lines that name an io.eezo artifact with a quoted version are touched, written
-# through a temporary file because sed -i is spelled differently on macOS and Linux. Then the sbt
-# of the project is moved, when the release needs a later one.
+# through a temporary file because sed -i is spelled differently on macOS and Linux. Before that
+# the sbt of the project is moved, when the release needs a later one.
 bump_project() { # <version> <the sbt version that release names for an application>
-  local version="$1" file changed=0
+  local version="$1" file changed=0 newest shared
+  # The installer can run alone in an application directory, with a pinned release that is older
+  # than the one the application is on, and a move to it would break the application: the
+  # plugin of 0.4.2 does not run on sbt 2, and the sbt version is never lowered.
+  newest="$(newest_eezo_version)"
+  if [ -n "$newest" ] && version_below "$version" "$newest"; then
+    echo "the project in $PWD is on eezo $newest, newer than $version; it was left as it is"
+    return
+  fi
+  # A pin shared through `EezoVersion.value` is not a quoted version on a line of build.sbt or
+  # project/plugins.sbt, so the substitutions below cannot move it. Moving only sbt then leaves
+  # the old plugin on an sbt it does not run on, and the command would still say it succeeded.
+  # A pin newer than the release never gets here, since newest_eezo_version counts it and the
+  # check above leaves the project as it is.
+  shared="$(shared_pin)"
+  if [ -z "$(plugin_pin)" ] && [ -n "$shared" ] && [ "$shared" != "$version" ]; then
+    echo "eezo: project/project/EezoVersion.scala pins eezo $shared; set it to $version by hand, then run eezo upgrade-project again" >&2
+    exit 1
+  fi
+  # The sbt version goes first: its write can end the script, and a project on the old sbt with
+  # the new plugin does not load, while one on the new sbt with the old plugin still does.
+  if bump_sbt "$version" "$2"; then changed=1; fi
   for file in build.sbt project/plugins.sbt; do
     [ -f "$file" ] || continue
     sed -E \
@@ -731,8 +763,50 @@ bump_project() { # <version> <the sbt version that release names for an applicat
       changed=1
     fi
   done
-  if bump_sbt "$version" "$2"; then changed=1; fi
   [ "$changed" -eq 1 ] || echo "the project in $PWD is already on eezo $version"
+}
+
+# The newest eezo version that the project in the current directory names: the dependencies and
+# the plugin as quoted versions, and the pin that `build.sbt` and project/plugins.sbt share when
+# they read `EezoVersion.value`. Commented out lines are skipped, as `plugin_pin` skips them; a
+# version that reads as no number counts for nothing. Nothing when the project names none.
+newest_eezo_version() {
+  local file found newest=""
+  while IFS= read -r found; do
+    [ -n "$(version_numbers "$found")" ] || continue
+    if [ -z "$newest" ] || version_below "$newest" "$found"; then newest="$found"; fi
+  done < <(
+    for file in build.sbt project/plugins.sbt; do
+      sed -E '/^[[:space:]]*\/\//d' "$file" 2> /dev/null |
+        grep -oE '"io\.eezo" *%%? *"[a-z-]+" *% *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/' || true
+    done
+    shared_pin
+  )
+  printf '%s' "$newest"
+}
+
+# The dotted numbers a version starts with, 0.5.0 for 0.5.0-RC1; nothing when it starts with none.
+version_numbers() { # <version>
+  printf '%s\n' "$1" | sed -nE 's/^([0-9]+(\.[0-9]+)*).*/\1/p'
+}
+
+# Whether the first version is older than the second, compared number by number, so 0.10.0 is
+# newer than 0.9.0. A text that starts with no number is below nothing.
+version_below() { # <version> <version>
+  local first second one two
+  first="$(version_numbers "$1")"
+  second="$(version_numbers "$2")"
+  [ -n "$first" ] && [ -n "$second" ] || return 1
+  while [ -n "$first" ] || [ -n "$second" ]; do
+    one="${first%%.*}"
+    two="${second%%.*}"
+    [ -n "$one" ] || one=0
+    [ -n "$two" ] || two=0
+    [ "$((10#$one))" -eq "$((10#$two))" ] || { [ "$((10#$one))" -lt "$((10#$two))" ]; return; }
+    case "$first" in *.*) first="${first#*.}" ;; *) first="" ;; esac
+    case "$second" in *.*) second="${second#*.}" ;; *) second="" ;; esac
+  done
+  return 1
 }
 
 # The line of an sbt version, 2.1 for 2.1.2; nothing when the text is not a version.
@@ -750,10 +824,11 @@ line_below() { # <line> <line>: whether the first is an older sbt line than the 
 # project is on an older sbt line than that one: sbt-eezo is built for sbt 2 alone, and a plugin
 # built on one sbt 2 line does not load on an older line, so a project left behind stops at load
 # with an sbt-eezo that cannot be resolved. A release names one sbt fact, the version, so its
-# line stands for the floor. Nothing moves when the release is itself on sbt 1, which is 0.4.2
-# and older, where the plugin loads on both; when the project is on that line or a later one, so
-# an sbt.version is never lowered; or when there is no file or no version in it to read. Returns
-# 0 when it changed the file.
+# line stands for the floor, and a prerelease of the first release of that line, 2.1.0-RC1 for
+# 2.1, counts as below it, since the plugin was never loaded on one. Nothing moves when the
+# release is itself on sbt 1, which is 0.4.2 and older, where the plugin loads on both; when the
+# project is on that line or a later one, so an sbt.version is never lowered; or when there is no
+# file or no version in it to read. Returns 0 when it changed the file.
 bump_sbt() { # <eezo version> <the sbt version that release names for an application>
   local version="$1" wanted="$2" file=project/build.properties current floor line
   [ -f "$file" ] || return 1
@@ -762,7 +837,10 @@ bump_sbt() { # <eezo version> <the sbt version that release names for an applica
   line="$(sbt_line "$current")"
   [ -n "$floor" ] && [ -n "$line" ] || return 1
   ! line_below "$floor" 2.0 || return 1
-  line_below "$line" "$floor" || return 1
+  case "$current" in
+    "$floor".0-*) ;; # a prerelease of the first release of the floor line is below the floor
+    *) line_below "$line" "$floor" || return 1 ;;
+  esac
   # Both writes end the script with a message of their own: this runs in the condition of an `if`
   # in bump_project, where errexit is off, so a failed write would otherwise go on to say that the
   # file moved.

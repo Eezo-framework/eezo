@@ -19,10 +19,11 @@ class UpgradeSuite extends FunSuite {
       eezo: String = "0.4.2",
       launcher: Launcher = Launcher.Current,
       installer: Installer = Installer.Stub,
-      mv: Mv = Mv.System
+      mv: Mv = Mv.System,
+      sharedPin: Boolean = false
   ): FunFixture[Application] =
     FunFixture[Application](
-      setup = _ => create(sbt, eezo, launcher, installer, mv),
+      setup = _ => create(sbt, eezo, launcher, installer, mv, sharedPin),
       teardown = _.delete()
     )
 
@@ -43,9 +44,9 @@ class UpgradeSuite extends FunSuite {
       assertEquals(run.code, 0, run.err)
       assertEquals(
         run.out,
-        "updated build.sbt to eezo 0.5.0\n" +
+        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n" +
+          "updated build.sbt to eezo 0.5.0\n" +
           "updated project/plugins.sbt to eezo 0.5.0\n" +
-          "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n" +
           "eezo 0.4.2 -> 0.5.0\n"
       )
       assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
@@ -62,6 +63,20 @@ class UpgradeSuite extends FunSuite {
           "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 2.0.6\n"
         ),
         run.out
+      )
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+    }
+
+  application(sbt = Some("sbt.version=2.1.0-RC1\n"))
+    .test("an application on a prerelease of the first release of the line is moved") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assertEquals(
+        run.out,
+        "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 2.1.0-RC1\n" +
+          "updated build.sbt to eezo 0.5.0\n" +
+          "updated project/plugins.sbt to eezo 0.5.0\n" +
+          "eezo 0.4.2 -> 0.5.0\n"
       )
       assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
     }
@@ -180,27 +195,61 @@ class UpgradeSuite extends FunSuite {
 
   application(sbt = Some("sbt.version=1.13.1\n"))
     .test(
-      "a temporary file that cannot be written fails the upgrade, and the sbt version is not reported moved"
+      "a temporary file that cannot be written fails the upgrade, and the project stays on the eezo and sbt it had"
     ) { app =>
       app.occupyTemporaryFile()
       val run = app.upgrade(NewRelease)
       assertNotEquals(run.code, 0, run.out)
       assert(run.err.contains("eezo: could not write project/build.properties\n"), run.err)
-      assert(!run.out.contains("updated project/build.properties"), run.out)
+      assert(!run.out.contains("updated"), run.out)
       assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
       assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      assertEquals(app.buildSbt, buildSbt("0.4.2"))
+      assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
     }
 
   application(sbt = Some("sbt.version=1.13.1\n"), mv = Mv.FailsOnBuildProperties)
     .test(
-      "a build.properties that cannot be replaced fails the upgrade, and the sbt version is not reported moved"
+      "a build.properties that cannot be replaced fails the upgrade, and the project stays on the eezo and sbt it had"
     ) { app =>
       val run = app.upgrade(NewRelease)
       assertNotEquals(run.code, 0, run.out)
       assert(run.err.contains("eezo: could not replace project/build.properties\n"), run.err)
-      assert(!run.out.contains("updated project/build.properties"), run.out)
+      assert(!run.out.contains("updated"), run.out)
       assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
       assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      assertEquals(app.buildSbt, buildSbt("0.4.2"))
+      assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"), sharedPin = true)
+    .test("a pin that the upgrade cannot change stops it before the sbt version moves") { app =>
+      val run = app.upgrade(NewRelease)
+      assertNotEquals(run.code, 0, run.out)
+      assertEquals(
+        run.err,
+        "eezo: project/project/EezoVersion.scala pins eezo 0.4.2; set it to 0.5.0 by hand, " +
+          "then run eezo upgrade-project again\n"
+      )
+      assert(!run.out.contains("updated"), run.out)
+      assert(!run.out.contains("eezo 0.4.2 -> 0.5.0"), run.out)
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      assertEquals(app.buildSbt, sharedBuildSbt)
+      assertEquals(app.pluginsSbt, sharedPluginsSbt)
+      assertEquals(app.eezoVersionSource, eezoVersionScala("0.4.2"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
+    .test("a shared pin that is already on the release does not stop the upgrade") { app =>
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(
+        run.out.contains(
+          "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n"
+        ),
+        run.out
+      )
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
     }
 
   application(sbt = Some("sbt.version=2.1.0\n"), mv = Mv.FailsOnBuildProperties)
@@ -243,6 +292,88 @@ class UpgradeSuite extends FunSuite {
         )
         assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
     }
+
+  application(
+    sbt = Some("sbt.version=2.1.2\n"),
+    eezo = "0.5.0",
+    installer = Installer.Real
+  ).test(
+    "the installer run by itself, pinned to an older release, leaves an application on a newer eezo as it is"
+  ) { app =>
+    val run = app.install(OldRelease)
+    assertEquals(run.code, 0, run.err)
+    assert(
+      run.out.linesIterator.exists(line =>
+        line.startsWith("the project in ") &&
+          line.endsWith(" is on eezo 0.5.0, newer than 0.4.2; it was left as it is")
+      ),
+      run.out
+    )
+    assertEquals(app.buildSbt, buildSbt("0.5.0"))
+    assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+  }
+
+  application(
+    sbt = Some("sbt.version=2.1.2\n"),
+    eezo = "0.10.0",
+    installer = Installer.Real
+  ).test("the versions of an application are compared by number, so 0.10.0 is newer than 0.9.0") {
+    app =>
+      val run = app.install(Release("0.9.0", "2.1.2"))
+      assertEquals(run.code, 0, run.err)
+      assert(
+        run.out.linesIterator.exists(
+          _.endsWith(" is on eezo 0.10.0, newer than 0.9.0; it was left as it is")
+        ),
+        run.out
+      )
+      assertEquals(app.buildSbt, buildSbt("0.10.0"))
+      assertEquals(app.pluginsSbt, pluginsSbt("0.10.0"))
+  }
+
+  application(
+    sbt = Some("sbt.version=2.1.2\n"),
+    eezo = "0.5.0",
+    installer = Installer.Real
+  ).test("the installer run by itself, pinned to the release of the application, changes nothing") {
+    app =>
+      val run = app.install(NewRelease)
+      assertEquals(run.code, 0, run.err)
+      assert(run.out.contains(" is already on eezo 0.5.0\n"), run.out)
+      assertEquals(app.buildSbt, buildSbt("0.5.0"))
+      assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+  }
+
+  application(
+    sbt = Some("sbt.version=1.13.1\n"),
+    eezo = "0.4.2",
+    installer = Installer.Real
+  ).test("the installer run by itself moves an application on an older eezo forward") { app =>
+    val run = app.install(NewRelease)
+    assertEquals(run.code, 0, run.err)
+    assertEquals(app.buildSbt, buildSbt("0.5.0"))
+    assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+    assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+  }
+
+  application(
+    sbt = Some("sbt.version=1.13.1\n"),
+    eezo = "0.4.0",
+    installer = Installer.Real
+  ).test("a commented out dependency on a newer eezo does not stop the move forward") { app =>
+    app.comment("""libraryDependencies += "io.eezo" %% "eezo" % "0.9.0"""")
+    val run = app.install(OldRelease)
+    assertEquals(run.code, 0, run.err)
+    assert(!run.out.contains("newer than"), run.out)
+    assert(run.out.contains("updated build.sbt to eezo 0.4.2\n"), run.out)
+    assert(
+      app.buildSbt.contains("""libraryDependencies += "io.eezo" %% "eezo" % "0.4.2""""),
+      app.buildSbt
+    )
+    assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+  }
 }
 
 object UpgradeSuite {
@@ -287,6 +418,25 @@ object UpgradeSuite {
     s"""addSbtPlugin("io.eezo" % "sbt-eezo" % "$eezo")
        |""".stripMargin
 
+  val sharedBuildSbt: String =
+    """name         := "site"
+      |scalaVersion := "3.9.0"
+      |
+      |enablePlugins(EezoPlugin)
+      |
+      |libraryDependencies += "io.eezo" %% "eezo" % EezoVersion.value
+      |""".stripMargin
+
+  val sharedPluginsSbt: String =
+    """addSbtPlugin("io.eezo" % "sbt-eezo" % EezoVersion.value)
+      |""".stripMargin
+
+  def eezoVersionScala(eezo: String): String =
+    s"""object EezoVersion {
+       |  val value: String = "$eezo"
+       |}
+       |""".stripMargin
+
   final class Application(val root: Path, installer: Installer) {
 
     private val project = root.resolve("project")
@@ -294,6 +444,13 @@ object UpgradeSuite {
 
     def buildSbt: String   = read(project.resolve("build.sbt"))
     def pluginsSbt: String = read(project.resolve("project/plugins.sbt"))
+
+    def eezoVersionSource: String = read(project.resolve("project/project/EezoVersion.scala"))
+
+    def comment(line: String): Unit = {
+      val file = project.resolve("build.sbt")
+      write(file, s"// $line\n" + read(file))
+    }
 
     def buildProperties: Option[String] = {
       val file = project.resolve("project/build.properties")
@@ -306,12 +463,22 @@ object UpgradeSuite {
       finally walk.close()
     }
 
+    private def resolve(argument: String): String =
+      if (argument.contains("/") || argument == "installer") root.resolve(argument).toString
+      else argument
+
     def occupyTemporaryFile(): Unit = {
       Files.createDirectory(project.resolve("project/build.properties.eezo-upgrade"))
       ()
     }
 
-    def upgrade(release: Release): Run = {
+    def upgrade(release: Release): Run =
+      launch(release, Seq("launcher/bin/eezo", "upgrade"), pinned = false)
+
+    def install(release: Release): Run =
+      launch(release, Seq("bash", "installer"), pinned = true)
+
+    private def launch(release: Release, command: Seq[String], pinned: Boolean): Run = {
       installer match {
         case Installer.Stub =>
           write(
@@ -349,7 +516,7 @@ object UpgradeSuite {
       }
       val out     = root.resolve("stdout").toFile
       val err     = root.resolve("stderr").toFile
-      val builder = new ProcessBuilder(root.resolve("launcher/bin/eezo").toString, "upgrade")
+      val builder = new ProcessBuilder(command.map(resolve)*)
         .directory(project.toFile)
         .redirectInput(new File("/dev/null"))
         .redirectOutput(out)
@@ -359,10 +526,16 @@ object UpgradeSuite {
       builder.environment().put("EEZO_BIN", root.resolve("launcher/bin").toString)
       builder.environment().put("EEZO_SITE", "http://site.test")
       builder.environment().put("EEZO_MAVEN", "http://maven.test")
+      if (pinned) {
+        builder.environment().put("EEZO_VERSION", release.eezo)
+        ()
+      }
       val process = builder.start()
       if (!process.waitFor(60, TimeUnit.SECONDS)) {
         process.destroyForcibly().waitFor()
-        throw new AssertionError(s"eezo upgrade did not finish in 60 seconds:\n${read(err.toPath)}")
+        throw new AssertionError(
+          s"${command.last} did not finish in 60 seconds:\n${read(err.toPath)}"
+        )
       }
       Run(process.exitValue(), read(out.toPath), read(err.toPath))
     }
@@ -373,7 +546,8 @@ object UpgradeSuite {
       eezo: String = "0.4.2",
       launcher: Launcher = Launcher.Current,
       installer: Installer = Installer.Stub,
-      mv: Mv = Mv.System
+      mv: Mv = Mv.System,
+      sharedPin: Boolean = false
   ): Application = {
     val root    = Files.createTempDirectory("eezo-upgrade")
     val bin     = Files.createDirectory(root.resolve("bin"))
@@ -392,8 +566,15 @@ object UpgradeSuite {
     }
     Files.copy(DeployPreflightSuite.launcher.toPath, root.resolve("current-launcher"))
     write(home.resolve("eezo-version"), "version=0.4.2\n")
-    write(project.resolve("build.sbt"), buildSbt(eezo))
-    write(project.resolve("project/plugins.sbt"), pluginsSbt(eezo))
+    if (sharedPin) {
+      write(project.resolve("build.sbt"), sharedBuildSbt)
+      write(project.resolve("project/plugins.sbt"), sharedPluginsSbt)
+      Files.createDirectories(project.resolve("project/project"))
+      write(project.resolve("project/project/EezoVersion.scala"), eezoVersionScala(eezo))
+    } else {
+      write(project.resolve("build.sbt"), buildSbt(eezo))
+      write(project.resolve("project/plugins.sbt"), pluginsSbt(eezo))
+    }
     sbt.foreach(write(project.resolve("project/build.properties"), _))
     executable(
       bin.resolve("curl"),
