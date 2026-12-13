@@ -57,8 +57,10 @@ repoRoot := baseDirectory.value.getParentFile
 // files from its own jar, where the generator below put them. `eezoDev` forks with these options
 // too, because the plugin inherits `Compile / run / javaOptions`.
 Compile / run / javaOptions += s"-Dsite.root=${repoRoot.value}"
-Compile / run / forkOptions := (Compile / run / forkOptions).value
-  .withWorkingDirectory(baseDirectory.value)
+// `Def.uncached`, because sbt 2 caches the result of a task and `ForkOptions` has no serialiser.
+Compile / run / forkOptions := Def.uncached {
+  (Compile / run / forkOptions).value.withWorkingDirectory(baseDirectory.value)
+}
 
 Test / fork := true
 Test / javaOptions += s"-Dsite.root=${repoRoot.value}"
@@ -106,7 +108,10 @@ Compile / resourceGenerators += Def.task {
   * than committed, so a version bump is one line above.
   */
 Compile / resourceGenerators += Def.task {
-  val jar = (Compile / dependencyClasspath).value.files
+  // sbt 2 hands out virtual file references on the classpath; the converter turns one into a path.
+  val converter = fileConverter.value
+  val jar       = (Compile / dependencyClasspath).value
+    .map(entry => converter.toPath(entry.data).toFile)
     .find(_.getName.startsWith("highlightjs-"))
     .getOrElse(sys.error("the highlight.js webjar is not on the compile classpath"))
   val out    = (Compile / resourceManaged).value / "assets" / "hljs"

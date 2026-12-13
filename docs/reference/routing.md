@@ -58,7 +58,8 @@ route is an API route when its handler takes an `api.Request`.
 
 ## The generated file
 
-`target/scala-<version>/src_managed/main/io/eezo/generated/Routes.scala`, package
+`target/out/jvm/scala-<version>/<project name>/src_managed/main/io/eezo/generated/Routes.scala`,
+package
 `io.eezo.generated`, object `Routes`, one member you call: `def table(): RouteTable`. Every
 row carries `// from <source file>`. A compile error on a row means the `def` the row names
 doesn't have the handler's shape, and the fix is in the file the comment names.

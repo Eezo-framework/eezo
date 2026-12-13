@@ -25,7 +25,7 @@ eezo new bookshelf
 ```
 
 ```
-created bookshelf at /home/<username>/projects/bookshelf (eezo 0.4.2, Scala 3.9.0, sbt 1.12.14)
+created bookshelf at /home/<username>/projects/bookshelf (eezo 0.4.2, Scala 3.9.0, sbt 2.1.2)
 
 next:
   cd bookshelf
@@ -250,7 +250,8 @@ order the table is matched in, most specific first. With two pages that doesn't 
 have `/books/new` next to `/books/:id`, it's what keeps `new` from being read as an id.
 
 The table is a Scala file you can read, at
-`target/scala-3.9.0/src_managed/main/io/eezo/generated/Routes.scala`. One row per file:
+`target/out/jvm/scala-3.9.0/bookshelf/src_managed/main/io/eezo/generated/Routes.scala`.
+One row per file:
 
 ```scala
 io.eezo.http.Route.Http(

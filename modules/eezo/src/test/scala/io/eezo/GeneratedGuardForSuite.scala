@@ -1,32 +1,5 @@
 package io.eezo
 
-/** The guard lookup the sbt plugin writes into every application's route table, compiled for real.
-  *
-  * `RouteGeneratorSuite` in `modules/sbt-plugin` can only string match the generated source. A
-  * change that stops the strict message from folding to a constant, such as computing `name` from
-  * something the compiler cannot see through at the call site, would pass every one of those
-  * assertions while turning the application side failure into "A literal string is expected as an
-  * argument to compiletime.error", a message that points at generated code the user cannot edit and
-  * never names the model. Nothing but a compiler can see that, and `compileErrors` takes a literal
-  * source, so the helpers below are copied from `RouteGenerator` rather than produced by calling
-  * it.
-  *
-  * The copy is not left to trust. `RouteGeneratorSuite` reads this very file and fails unless it
-  * contains, character for character, the helper bodies the generator emits, so a helper that
-  * changes without this file changing is a red build in the plugin's own suite. That is the whole
-  * mechanism: the plugin is cross built for sbt 1 on Scala 2.12 (ADR 0002), so `modules/eezo` can
-  * never depend on it and call `render` directly, and one file read is smaller than publishing a
-  * shared artifact for a few helper strings.
-  *
-  * This lives in the umbrella rather than in `modules/sbt-plugin` itself because the helpers only
-  * name `io.eezo.http`, and `sbt-plugin` never depends on `http`. `PasswordStorageSuite` sits
-  * beside this test for the same reason: the umbrella is the one place a macro assertion about
-  * generated application code can compile.
-  *
-  * `// format: off` around each copy is what keeps the pin honest. scalafmt formats this file and
-  * does not format the file the generator writes, so an alignment scalafmt prefers here would be a
-  * drift the plugin's suite then reports against a generator that never changed.
-  */
 class GeneratedGuardForSuite extends munit.FunSuite {
 
   test("the strict helper names the offending type when nothing guards it") {

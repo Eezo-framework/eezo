@@ -4,7 +4,6 @@ import sbt._
 import sbt.Keys._
 import sbt.nio.Keys.watchTriggers
 import sbt.nio.file.Glob
-import sbt.nio.file.RecursiveGlob
 import sbt.plugins.JvmPlugin
 
 /** The sbt plugin that puts eezo's generated route table on a project's source path.
@@ -18,15 +17,6 @@ import sbt.plugins.JvmPlugin
   * triggered by `allRequirements`, so it is enabled either way. What declaring the dependency
   * guarantees is that this plugin's settings land after `JvmPlugin`'s, so the
   * `Compile / sourceGenerators +=` below appends to that baseline instead of being clobbered by it.
-  *
-  * This source is compiled against sbt 1 on Scala 2.12 and against sbt 2 on Scala 3, so it must
-  * stay inside the subset both accept. Nothing on the 2.12 axis enforces that subset. `-Xsource:3`
-  * there is permissive rather than restrictive: it lets Scala 3 syntax through, so
-  * `import scala.collection.mutable.*` compiles, while it still accepts Scala 2 constructs that
-  * Scala 3 hard rejects, such as procedure syntax, symbol literals, `forSome`, `do ... while`, and
-  * automatic application of an empty paren method. It says nothing about silent semantic divergence
-  * either, such as a leading infix operand, which compiles clean on both axes and means different
-  * things on each. Building both axes is the only real check.
   */
 object EezoPlugin extends AutoPlugin {
 
@@ -36,10 +26,6 @@ object EezoPlugin extends AutoPlugin {
 
   object autoImport {
 
-    // `@transient` opts the key out of sbt 2's automatic task caching, which refuses a
-    // `java.io.File` result and asks for one of its virtual file types instead. sbt 1 has no such
-    // caching and ignores the annotation, so one annotation serves both axes. Caching is not lost:
-    // `FileFunction.cached` below is the generator's own, and it is the one sbt 1 needs anyway.
     @transient val eezoGenerateRoutes: TaskKey[Seq[File]] =
       taskKey[Seq[File]]("Generates io.eezo.generated.Routes from src/main/scala/app/.")
 
@@ -132,7 +118,7 @@ object EezoPlugin extends AutoPlugin {
     // so the caching below is this generator's own job; the trigger is what makes `~compile` react
     // to a new file under `app/` at all.
     Compile / eezoGenerateRoutes / watchTriggers +=
-      Glob((Compile / scalaSource).value, RecursiveGlob / "*.scala"),
+      RouteGenerator.watched((Compile / scalaSource).value),
     // The configuration's check, beside the route table. The trigger is on the project for the
     // reason the stylesheet's is below: a generator is reached through `sourceGenerators` and not
     // as a task dependency, so a trigger scoped to it is never read, and without one a save of
@@ -145,11 +131,11 @@ object EezoPlugin extends AutoPlugin {
     // needs no scope to type. `toTask` on `run` rather than `runner` directly, so the forward
     // inherits everything the build already decided about running (fork, working directory,
     // javaOptions) instead of restating it.
-    eezoStatus  := unit((Compile / run).toTask(" db status")).value,
-    eezoRoutes  := unit((Compile / run).toTask(" routes")).value,
-    eezoSync    := forward("db sync").evaluated,
-    eezoMigrate := forward("db migrate").evaluated,
-    eezoFreeze  := forward("db freeze").evaluated,
+    eezoStatus  := unit((Compile / run).toTask(Forward.run(Forward.Status, Nil))).value,
+    eezoRoutes  := unit((Compile / run).toTask(Forward.run(Forward.Routes, Nil))).value,
+    eezoSync    := forward(Forward.Sync).evaluated,
+    eezoMigrate := forward(Forward.Migrate).evaluated,
+    eezoFreeze  := forward(Forward.Freeze).evaluated,
     // `freeze` prompts on destructive changes, and a forked `run` reads nothing unless the build
     // forwards stdin. Set here rather than left to every application's build, because a prompt
     // that hangs on unforwarded input looks like a hang, not like a setting.
@@ -164,27 +150,21 @@ object EezoPlugin extends AutoPlugin {
     // printed, not logged, so that the level sbt runs at never hides them.
     eezoRestart := Def
       .sequential(
-        Def.task(println("eezo dev: building")),
+        Def.task(println(DevProcess.Building)),
         Def.task {
-          val main = (Compile / run / mainClass).value
-            .getOrElse(
-              sys.error(
-                "eezoRestart: no main class. Define an `object Main` extending `EezoApp`, `HttpApp` or `DbApp`."
-              )
-            )
           DevProcess.restart(
             javaHome = (Compile / run / javaHome).value,
             jvmOptions = (Compile / run / javaOptions).value,
             classpath = EezoClasspath.files.value,
-            mainClass = main,
-            args = Seq("dev"),
+            mainClass = DevProcess.entry((Compile / run / mainClass).value),
+            args = DevProcess.Arguments,
             workingDirectory = baseDirectory.value,
             log = message => println(message)
           )
         }
       )
       .value,
-    eezoStop         := DevProcess.stop(quiet = false, log = message => println(message)),
+    eezoStop         := DevProcess.stop(log = message => println(message)),
     eezoDevClasspath := EezoClasspath.files.value,
     eezoJavaVersion  := "25",
     // The stylesheet, built inside the same classpath request that compiles the project, so that
@@ -197,53 +177,23 @@ object EezoPlugin extends AutoPlugin {
     // scoped to `Compile / eezoTailwind` is never read. The project scope reaches every task of
     // the project by delegation, `~eezoRestart` and `~test` alike.
     eezoTailwindVersion    := Tailwind.DefaultVersion,
-    eezoTailwindInput      := baseDirectory.value / "tailwind.css",
+    eezoTailwindInput      := Tailwind.input(baseDirectory.value),
     eezoTailwindCli        := None,
     Compile / eezoTailwind := tailwind.value,
     Compile / resourceGenerators += (Compile / eezoTailwind).taskValue,
-    watchTriggers += Glob(eezoTailwindInput.value),
-    // The staged layout is the whole deployment contract: lib/ holds every runtime jar (this
-    // project's own classes via packageBin, so directory classpath entries are not shipped raw),
-    // db/ holds the committed migrations (present even when empty, so the Dockerfile's COPY never
-    // fails), and the Dockerfile is regenerated every time — it lives in target/, is never
-    // user-edited, and `Deploy.dockerfile`'s comment says why its shape is what it is.
-    eezoStage := {
-      val log   = streams.value.log
-      val stage = target.value / "eezo" / "stage"
-      val lib   = stage / "lib"
-      IO.delete(stage)
-      IO.createDirectory(lib)
+    watchTriggers += Glob(eezoTailwindInput.value)
+  ) ++ stageSettings
 
-      val own       = EezoClasspath.packagedJar.value
-      val classpath = EezoClasspath.files.value
-      val jars      = classpath.filter(f => f.isFile && f.getName.endsWith(".jar")) :+ own
-      classpath.filter(_.isDirectory).foreach { dir =>
-        // The project's own classes directory is covered by packageBin. Anything else here is an
-        // internal dependency of a multi-project build, which v0 staging does not package.
-        log.debug(s"eezoStage: skipping directory classpath entry $dir")
-      }
-
-      // Names can collide across artifacts; the first keeps its name, later ones are prefixed.
-      val used = scala.collection.mutable.Set.empty[String]
-      jars.foreach { jar =>
-        var name  = jar.getName
-        var index = 1
-        while (!used.add(name)) { name = s"$index-${jar.getName}"; index += 1 }
-        IO.copyFile(jar, lib / name)
-      }
-
-      IO.createDirectory(stage / "db")
-      val db = baseDirectory.value / "db"
-      if (db.exists) IO.copyDirectory(db, stage / "db")
-
-      val main = (Compile / run / mainClass).value.getOrElse(
-        sys.error("eezoStage: no main class. Define an `object Main extends EezoApp`.")
-      )
-      IO.write(stage / "Dockerfile", Deploy.dockerfile(main, eezoJavaVersion.value))
-
-      log.info(s"eezoStage: ${jars.size} jars staged at $stage")
-      stage
-    }
+  private lazy val stageSettings: Seq[Setting[?]] = Seq(
+    eezoStage := Deploy.stage(
+      baseDirectory.value,
+      EezoClasspath.files.value,
+      EezoClasspath.packagedJar.value,
+      (Compile / run / mainClass).value,
+      eezoJavaVersion.value,
+      streams.value.log
+    ),
+    cleanFiles += Deploy.stageDirectory(baseDirectory.value)
   )
 
   /** `eezoDev`: the dev console, a command of its own (`dev.DevCommand`) rather than an alias for
@@ -271,16 +221,10 @@ object EezoPlugin extends AutoPlugin {
     */
   private def forward(command: String): Def.Initialize[InputTask[Unit]] =
     Def.inputTaskDyn {
-      val args = sbt.complete.DefaultParsers.spaceDelimited("<args>").parsed
-      unit((Compile / run).toTask((command +: args).mkString(" ", " ", "")))
+      val arguments = Forward.arguments.parsed
+      unit((Compile / run).toTask(Forward.run(command, arguments)))
     }
 
-  /** The forward's result, discarded through `dependsOn`.
-    *
-    * On sbt 1 `run` yields `Unit` and this is redundant; on sbt 2 it yields a union type that a
-    * `TaskKey[Unit]` cannot hold. `dependsOn` takes the dependency existentially on both axes, so
-    * sequencing through it instead of `.value` is the one spelling the shared source can use.
-    */
   private def unit[A](fwd: Def.Initialize[Task[A]]): Def.Initialize[Task[Unit]] =
     Def.task(()).dependsOn(fwd)
 
@@ -386,55 +330,38 @@ object EezoPlugin extends AutoPlugin {
       .map(_.trim)
       .exists(Set("compile", "provided", "optional"))
 
+  private val CompileClasspath: ConfigRef = ConfigRef("compile-internal")
+
+  private[sbt] def dbOnClasspath(resolved: UpdateReport): Boolean =
+    resolved.configuration(CompileClasspath).exists(_.allModules.exists(isEezoDb))
+
+  private def isEezoDb(resolved: ModuleID): Boolean =
+    resolved.organization == "io.eezo" &&
+      (resolved.name == "eezo-db" || resolved.name.startsWith("eezo-db_"))
+
+  private[sbt] def appRoot(sourceRoot: File): File = sourceRoot / "app"
+
+  private[sbt] def routesFile(sourceManaged: File): File =
+    sourceManaged / "io" / "eezo" / "generated" / "Routes.scala"
+
+  private[sbt] def scalaSources(directory: File): Set[File] = (directory ** "*.scala").get().toSet
+
+  private[sbt] def routesStamp(cacheDirectory: File): File = cacheDirectory / "eezo-routes.version"
+
+  private[sbt] def routesCache(cacheDirectory: File): File = cacheDirectory / "eezo-routes"
+
   private def generate: Def.Initialize[Task[Seq[File]]] = Def.task {
     val log         = streams.value.log
     val sourceRoot  = (Compile / scalaSource).value
-    val appRoot     = sourceRoot / "app"
-    val destination = (Compile / sourceManaged).value / "io" / "eezo" / "generated" / "Routes.scala"
-    val appInputs   = (appRoot ** "*.scala").get().toSet
+    val appRoot     = EezoPlugin.appRoot(sourceRoot)
+    val destination = routesFile((Compile / sourceManaged).value)
+    val appInputs   = scalaSources(appRoot)
     // Everything outside `app/` is where models live, and a new one has to reach the table, so the
     // whole source tree is hashed rather than `app/` alone. The cost is a rescan when any source
     // changes, which `writeIfChanged` below absorbs: a rescan that finds nothing new leaves the
     // generated file alone and does not invalidate the compile that follows it.
-    val modelInputs = ((sourceRoot ** "*.scala").get().toSet -- appInputs)
+    val modelInputs = scalaSources(sourceRoot) -- appInputs
 
-    // Whether `eezo-db` reaches this project's *compile* classpath, which is what decides whether
-    // the emitted `storeFor` may name `io.eezo.db.Table`. Read off the resolution report rather
-    // than off `libraryDependencies`, because the declared list misses an `eezo-db` that arrives
-    // transitively, through a shared internal module that depends on it. That miss is silent data
-    // loss rather than an error: the generator would emit the in memory only arm, every model
-    // deriving `Table` would compile and serve, and its rows would die at shutdown.
-    //
-    // The report has to be narrowed to one configuration, and the configuration is
-    // `compile-internal` rather than `compile`. `UpdateReport.allModules` is not an answer here at
-    // all: it merges every configuration report there is, compile, runtime, test, provided and
-    // optional alike, so it is not what the compiler sees. An application that declares only
-    // `"io.eezo" %% "eezo-testkit" % V % Test` gets `eezo-db_3` in its *test* configuration,
-    // because testkit depends on db at compile scope; `allModules` reports it, this flag reads
-    // true, and the generator writes `io.eezo.db.Table` into `src_managed/main`, which is a
-    // Compile source. The application then fails `Compile / compile` with `value db is not a
-    // member of io.eezo`, in a file its author cannot edit.
-    //
-    // `compile` is not the answer either, and the reason was measured jar for jar against
-    // `Compile / dependencyClasspath` on sbt 1.12.14 and sbt 2.0.6. `ConfigRef("compile")` is NOT
-    // equal to it: it omits `% Provided` dependencies (slf4j-api, in the measurement) and
-    // `% Optional` ones (six upickle modules), every one of which is genuinely on the compile
-    // classpath. Reading it would produce the mirror image of the bug above, and the worse half of
-    // it: `eezo-db` present to the compiler, this flag false, and every model deriving `Table`
-    // silently handed an in memory store that loses its rows at shutdown. `ConfigRef(
-    // "compile-internal")` is equal to it, with zero modules missing and zero extra, on both sbt
-    // versions, and including the inter project case where a library reaches the compile classpath
-    // through `web.dependsOn(models)` while being absent from `web`'s own `libraryDependencies`.
-    //
-    // One source file serves both axes because `UpdateReport.configuration` has an identical
-    // signature on each: the same `sbt.librarymanagement.ConfigRef` argument, the same
-    // `Option[ConfigurationReport]` result, and the same `allModules` on that report.
-    //
-    // `Compile / dependencyClasspath` is accurate by construction and is still not used. It forces
-    // every upstream project to compile before this generator may run, and on sbt 1 a sibling
-    // in the build arrives on it as a directory named `classes`, which no filename match can
-    // identify as `eezo-db`.
-    //
     // Reading a resolution task from a source generator does not risk a cycle here: `update`
     // depends on `libraryDependencies` and `projectDependencies`, never on `Compile / sources`, so
     // the generator this flag feeds is downstream of it and not the other way round. Sharper, and
@@ -443,17 +370,7 @@ object EezoPlugin extends AutoPlugin {
     // source generator, while `fullClasspath`, `exportedProducts`, `products` and the same
     // project's own `compile` are not. Their failure mode is not a reported cycle that names the
     // keys involved; it is a silent hang.
-    //
-    // The name is matched with its cross version suffix as well as bare, because the resolved
-    // report carries the artifact name, which for a Scala library is `eezo-db_3`.
-    val dbOnClasspath = update.value
-      .configuration(ConfigRef("compile-internal"))
-      .exists(
-        _.allModules.exists(module =>
-          module.organization == "io.eezo" &&
-            (module.name == "eezo-db" || module.name.startsWith("eezo-db_"))
-        )
-      )
+    val dbOnClasspath = EezoPlugin.dbOnClasspath(update.value)
 
     // Whether this application's build named `eezo-auth` among its own dependencies. The name says
     // what is read: the declared list, not the classpath.
@@ -495,12 +412,12 @@ object EezoPlugin extends AutoPlugin {
     // The declaration also has to be one the compiler sees; `authDeclared` below says which are.
     val authDeclared = EezoPlugin.authDeclared(libraryDependencies.value)
 
-    val stamp = streams.value.cacheDirectory / "eezo-routes.version"
+    val stamp = routesStamp(streams.value.cacheDirectory)
     IO.write(stamp, witness(dbOnClasspath, authDeclared))
     val inputs = appInputs ++ modelInputs + stamp
 
     val cached = FileFunction.cached(
-      streams.value.cacheDirectory / "eezo-routes",
+      routesCache(streams.value.cacheDirectory),
       FilesInfo.hash,
       FilesInfo.hash
     ) { (changed: Set[File]) =>

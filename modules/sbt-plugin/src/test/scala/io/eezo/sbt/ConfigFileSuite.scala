@@ -3,11 +3,6 @@ package io.eezo.sbt
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
-/** The pure half of the generator that writes `io.eezo.generated.ConfigFile`: the unit's text, the
-  * digest in it, and the path literal. The task that writes it needs a live build, and the plugin
-  * is a 2.12 cross build no Scala 3 module can compile the text with, so the text is pinned here
-  * and `config`'s CheckedSuite compiles the call it holds.
-  */
 class ConfigFileSuite extends munit.FunSuite {
 
   test("the unit extends the generated root and checks the named class against the file") {
@@ -21,6 +16,39 @@ class ConfigFileSuite extends munit.FunSuite {
          |    io.eezo.config.Config.checked[shop.ShopConfig]("/srv/shop/src/main/resources/application.conf")
          |}
          |""".stripMargin
+    )
+  }
+
+  private val compiledCopy = "modules/config/src/test/scala/io/eezo/config/CheckedSuite.scala"
+
+  private def sourceOf(path: String): String = {
+    def upwards(from: java.io.File, left: Int): Option[java.io.File] = {
+      val candidate = new java.io.File(from, path)
+      if (candidate.isFile) Some(candidate)
+      else if (left == 0 || from.getParentFile == null) None
+      else upwards(from.getParentFile, left - 1)
+    }
+    val here  = new java.io.File(".").getCanonicalFile
+    val found = upwards(here, 4).getOrElse(fail(s"$path not found from $here"))
+    new String(Files.readAllBytes(found.toPath), StandardCharsets.UTF_8)
+  }
+
+  test(
+    "the unit that the CheckedSuite of config compiles is the one render writes, after its header"
+  ) {
+    val unit = ConfigFile
+      .render(
+        "io.eezo.config.CheckedSuite.App",
+        "modules/config/src/test/resources/checked-good.conf",
+        "0"
+      )
+      .linesIterator
+      .drop(3)
+      .mkString("\n")
+    assert(unit.startsWith("object ConfigFile"), unit)
+    assert(
+      sourceOf(compiledCopy).contains(unit),
+      s"$compiledCopy no longer holds this unit:\n$unit"
     )
   }
 
