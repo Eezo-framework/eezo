@@ -93,6 +93,15 @@ JSON, `Response.Created(value)` answers 201, and a header goes on with `withHead
 Response.Created(book).withHeader("Location", s"/api/books/${book.id.show}")
 ```
 
+A container of models needs nothing more. `Response.Ok(books)` with a `List[Book]` answers a
+JSON array, `[]` when the list is empty, and `request.as[List[Book]]` reads one. A `Seq`, a
+`Vector`, a `Set`, an `Array`, a `Map` and an `Either` work too, also nested, each in the shape
+upickle gives it: a `Map` under `String` keys is a JSON object. `Response.Ok(found)` with an
+`Option[Book]` answers 200 with the book, and 200 with the body `null` when there is none, so a
+handler that wants a 404 throws `NotFound`. A `ReadWriter` you declare wins, for the model and
+for the container. A model that is a field of another model still declares a `ReadWriter` of
+its own.
+
 An `api.Request` carries the method, the path, the query, the headers, the body and the path
 parameters, and nothing a browser session would: no session, no flash, no form and no CSRF
 token. A body is read into a model with `request.as[Book]`, which throws the 400 or the 422

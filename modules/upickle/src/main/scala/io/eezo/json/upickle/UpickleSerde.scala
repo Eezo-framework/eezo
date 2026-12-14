@@ -2,7 +2,7 @@ package io.eezo.json.upickle
 
 import java.util.UUID
 
-import scala.compiletime.{summonFrom, summonInline}
+import scala.compiletime.{erasedValue, summonFrom, summonInline}
 import scala.deriving.Mirror
 import scala.reflect.ClassTag
 
@@ -32,25 +32,76 @@ given idReadWriter[A]: ReadWriter[Id[A]] =
 
 /** The [[io.eezo.http.api.Serde]] of any model, through upickle.
   *
-  * The author's own `ReadWriter` wins when one is in scope, so a model that already crosses the
-  * wire in a shape of its own keeps it; otherwise a case class has one derived, so a flat model
-  * needs no `derives` clause to be a payload. Derivation reaches no further than that one case
-  * class: each of its fields needs a `ReadWriter` of its own, and so does the model when it sits
-  * inside a `List` or an `Option`. When an instance is missing, the compiler's message names the
-  * type that needs it at the place where the `Serde` is summoned.
+  * The author's own `ReadWriter` wins when one is in scope, for a model and for a container of
+  * models, so a type that already crosses the wire in a shape of its own keeps it. Otherwise a case
+  * class has one derived, so a flat model needs no `derives` clause to be a payload. A container of
+  * such a model is served too, also when containers nest: an `Option`, an `Either`, an `Array`, a
+  * `Map` and each other collection that upickle writes. Upickle's own instance of the container
+  * gives the shape, so a `List[Book]` is a JSON array, an `Option[Book]` is the book or `null`, and
+  * a `Map[String, Book]` is a JSON object.
+  *
+  * Derivation reaches no further than the one case class: each of its fields needs a `ReadWriter`
+  * of its own, so a model that is a field of another model still declares one. When an instance is
+  * missing, the compiler's message names the type that needs it at the place where the `Serde` is
+  * summoned.
   *
   * Imported, it is found before any `Serde` in a model's companion. An application that writes its
   * own `Serde` for one model and brings it into scope, by a given or an import at any level, has
-  * that `Serde` win over this one.
+  * that `Serde` win over this one. That `Serde` is for the model alone: a container of the model
+  * reads and writes each element by the element's `ReadWriter`, or by the one derived for it, and
+  * never by a `Serde` of the element. When the `Serde` of a model changes its shape, give each
+  * container of that model a `ReadWriter` or a `Serde` of its own too.
   */
-inline given serde[A]: Serde[A] = summonFrom {
-  case rw: ReadWriter[A]         => adapt(rw)
+inline given serde[A]: Serde[A] = adapt(resolved[A])
+
+private inline def resolved[A]: ReadWriter[A] = summonFrom {
+  case rw: ReadWriter[A] => rw
+  case _: (A <:< Null)   => summonInline[ReadWriter[A]]
+  case _                 => wrapped[A]
+}
+
+private inline def wrapped[A]: ReadWriter[A] = inline erasedValue[A] match {
+  case _: Option[e]    => around[A, e](resolved[e])
+  case _: Either[?, ?] => either[A]
+  case _: Array[e]     => around[A, e](resolved[e])
+  case _               => derived[A]
+}
+
+private inline def either[A]: ReadWriter[A] = inline erasedValue[A] match {
+  case _: Either[Nothing, ?] => derived[A]
+  case _: Either[?, Nothing] => derived[A]
+  case _: Either[l, r]       => between[A, l, r](resolved[l], resolved[r])
+}
+
+private inline def derived[A]: ReadWriter[A] = summonFrom {
   case given Mirror.ProductOf[A] =>
     summonFrom {
-      case given ClassTag[A] => adapt(macroRW[A])
-      case _                 => adapt(summonInline[ReadWriter[A]])
+      case given ClassTag[A] => macroRW[A]
+      case _                 => summonInline[ReadWriter[A]]
     }
-  case _ => adapt(summonInline[ReadWriter[A]])
+  case _ => collection[A]
+}
+
+private inline def collection[A]: ReadWriter[A] = inline erasedValue[A] match {
+  case _: scala.collection.Map[k, v] => between[A, k, v](resolved[k], resolved[v])
+  case _: Iterable[e]                => around[A, e](resolved[e])
+  case _                             => summonInline[ReadWriter[A]]
+}
+
+private inline def around[A, E](element: ReadWriter[E]): ReadWriter[A] = {
+  object within {
+    given ReadWriter[E]          = element
+    val container: ReadWriter[A] = summonInline[ReadWriter[A]]
+  }
+  within.container
+}
+
+private inline def between[A, K, V](first: ReadWriter[K], second: ReadWriter[V]): ReadWriter[A] = {
+  object within {
+    given ReadWriter[K]          = first
+    val container: ReadWriter[A] = around[A, V](second)
+  }
+  within.container
 }
 
 private def adapt[A](rw: ReadWriter[A]): Serde[A] = UpickleSerde(rw)

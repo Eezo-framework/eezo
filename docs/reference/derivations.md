@@ -55,7 +55,8 @@ mounts at `/blog_posts`.
 
 Under `Api` a field is whatever the `Serde` makes of it. Through `eezo-upickle`, a case class
 with a `ReadWriter` for each field type reads and writes as upickle's derivation does, and a
-key is the text `Id.show` gives, the same text it has in a path.
+key is the text `Id.show` gives, the same text it has in a path. A container of such a case
+class reads and writes as upickle's own instance of the container does.
 
 ## The seven routes
 

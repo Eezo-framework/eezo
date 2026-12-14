@@ -292,11 +292,9 @@ class UpickleAdapterSuite extends munit.FunSuite {
     )
   }
 
-  test("a collection of a model with no ReadWriter fails to compile naming the collection") {
-    val listed = compileErrors("summon[Serde[List[Plain]]]")
-    assert(clue(listed).contains("ReadWriter[List[elsewhere.Plain]]"), listed)
-    val optional = compileErrors("summon[Serde[Option[Plain]]]")
-    assert(clue(optional).contains("ReadWriter[Option[elsewhere.Plain]]"), optional)
+  test("a collection of a model with no ReadWriter is derived through the model") {
+    assertEquals(summon[Serde[List[Plain]]].serialize(List(Plain("x"))), """[{"name":"x"}]""")
+    assertEquals(summon[Serde[Option[Plain]]].serialize(Some(Plain("x"))), """{"name":"x"}""")
   }
 
   test(
