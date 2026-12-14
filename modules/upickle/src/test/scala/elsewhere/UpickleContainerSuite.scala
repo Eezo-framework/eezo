@@ -39,6 +39,42 @@ final case class Tags(values: List[String]) extends Iterable[String] {
 
 trait Shape
 
+final case class Account(email: String, secret: String)
+
+object Masked extends Serde[Account] {
+  def serialize(value: Account): String = ujson.write(ujson.Obj("email" -> value.email))
+
+  def deserialize(body: Array[Byte]): Either[Serde.Failure, Account] = ujson.read(body) match {
+    case ujson.Obj(fields) if fields.contains("email") => Right(Account(fields("email").str, ""))
+    case _ => Left(Serde.Failure.Unfit("an account needs an email"))
+  }
+
+  def deserialize(
+      body: Array[Byte],
+      decided: Map[String, Id[Any]]
+  ): Either[Serde.Failure, Account] =
+    deserialize(body)
+}
+
+final case class Raw(text: String)
+
+object Echo extends Serde[Raw] {
+  def serialize(value: Raw): String                              = value.text
+  def deserialize(body: Array[Byte]): Either[Serde.Failure, Raw] =
+    Right(Raw(String(body, StandardCharsets.UTF_8)))
+  def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, Raw] =
+    deserialize(body)
+}
+
+object Refusing extends Serde[Raw] {
+  def serialize(value: Raw): String                              = value.text
+  def deserialize(body: Array[Byte]): Either[Serde.Failure, Raw] = Left(
+    Serde.Failure.Malformed("refused")
+  )
+  def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, Raw] =
+    deserialize(body)
+}
+
 class UpickleContainerSuite extends munit.FunSuite {
 
   private def bytes(text: String): Array[Byte] = text.getBytes(StandardCharsets.UTF_8)
@@ -244,12 +280,106 @@ class UpickleContainerSuite extends munit.FunSuite {
     )
   }
 
-  test("a container reads and writes its elements by their ReadWriter, never by a Serde of one") {
+  test("a Serde the application gives for a model is the shape of that model inside a container") {
+    given Serde[Account] = Masked
+    val ada              = Account("ada@eezo.io", "s3cret")
+    val read             = Account("ada@eezo.io", "")
+    val one              = """{"email":"ada@eezo.io"}"""
+    assertEquals(summon[Serde[Account]].serialize(ada), one)
+    assertEquals(summon[Serde[List[Account]]].serialize(List(ada, ada)), s"[$one,$one]")
+    assertEquals(summon[Serde[Vector[Account]]].serialize(Vector(ada)), s"[$one]")
+    assertEquals(summon[Serde[Array[Account]]].serialize(Array(ada)), s"[$one]")
+    assertEquals(summon[Serde[Option[Account]]].serialize(Some(ada)), one)
+    assertEquals(summon[Serde[Map[String, Account]]].serialize(Map("a" -> ada)), s"""{"a":$one}""")
+    assertEquals(summon[Serde[Either[String, Account]]].serialize(Right(ada)), s"[1,$one]")
+    assertEquals(
+      summon[Serde[List[Option[Account]]]].serialize(List(Some(ada), None)),
+      s"[$one,null]"
+    )
+    assertEquals(
+      summon[Serde[List[Map[String, Vector[Option[Account]]]]]]
+        .serialize(List(Map("a" -> Vector(Some(ada))))),
+      s"""[{"a":[$one]}]"""
+    )
+    assertEquals(
+      summon[Serde[List[Account]]].deserialize(bytes(s"[$one,$one]")),
+      Right(List(read, read))
+    )
+    assertEquals(summon[Serde[Option[Account]]].deserialize(bytes(one)), Right(Some(read)))
+    assertEquals(
+      summon[Serde[Map[String, Account]]].deserialize(bytes(s"""{"a":$one}""")),
+      Right(Map("a" -> read))
+    )
+    assertEquals(
+      summon[Serde[List[Option[Account]]]].deserialize(bytes(s"[null,$one]")),
+      Right(List(None, Some(read)))
+    )
+  }
+
+  test("an element crosses the Serde of the application byte for byte, a number past 2^53 too") {
+    given Serde[Raw] = Echo
+    val each         = List(
+      "true",
+      "false",
+      "null",
+      "9007199254740993",
+      "-1.50e3",
+      "\"a\\\"b\"",
+      "[1,[2,[]]]",
+      """{"k":{"n":null}}"""
+    )
+    val text  = each.mkString("[", ",", "]")
+    val serde = summon[Serde[List[Raw]]]
+    assertEquals(serde.serialize(each.map(Raw(_))), text)
+    assertEquals(serde.deserialize(bytes(text)), Right(each.map(Raw(_))))
+  }
+
+  test("a refusal by the Serde of an element is Unfit at the path of the element") {
+    given Serde[Account] = Masked
+    assertEquals(
+      unfit(summon[Serde[List[Account]]].deserialize(bytes("""[{"email":"a"},{"name":"x"}]"""))),
+      "an account needs an email at $[1]"
+    )
+    assertEquals(
+      unfit(summon[Serde[Map[String, Account]]].deserialize(bytes("""{"a":7}"""))),
+      "an account needs an email at $['a']"
+    )
+    given Serde[Raw] = Refusing
+    assertEquals(unfit(summon[Serde[List[Raw]]].deserialize(bytes("[1,2]"))), "refused at $[0]")
+  }
+
+  test("the Serde of an element wins over the author's ReadWriter of that element") {
+    given Serde[Renamed] = Fixed("\"application\"")
+    assertEquals(summon[Serde[List[Renamed]]].serialize(List(Renamed("x"))), """["application"]""")
+  }
+
+  test("the author's ReadWriter of a container wins over a Serde of its element") {
+    given Serde[Enveloped] = Fixed("\"application\"")
+    assertEquals(summon[Serde[Enveloped]].serialize(Enveloped("a")), "\"application\"")
+    assertEquals(
+      summon[Serde[List[Enveloped]]].serialize(List(Enveloped("a"))),
+      """{"items":["a"],"count":1}"""
+    )
+  }
+
+  test(
+    "a Serde that writes text that is not JSON cannot sit in a container, and the error shows the text"
+  ) {
     given Serde[Plain] = Fixed("application")
-    assertEquals(summon[Serde[Plain]].serialize(Plain("x")), "application")
-    val list = summon[Serde[List[Plain]]]
-    assertEquals(list.serialize(List(Plain("x"))), """[{"name":"x"}]""")
-    assertEquals(list.deserialize(bytes("""[{"name":"x"}]""")), Right(List(Plain("x"))))
+    val thrown         =
+      intercept[IllegalStateException](summon[Serde[List[Plain]]].serialize(List(Plain("x"))))
+    assertEquals(
+      thrown.getMessage,
+      "a Serde wrote text that is not JSON, so no container can hold it: application"
+    )
+  }
+
+  test("five levels of containers of a model with no ReadWriter fit in the inline limit") {
+    crosses(List(List(List(List(List(Plain("x")))))), """[[[[[{"name":"x"}]]]]]""")
+    crosses(
+      Map("a" -> Map("b" -> Map("c" -> Map("d" -> Map("e" -> Plain("x")))))),
+      """{"a":{"b":{"c":{"d":{"e":{"name":"x"}}}}}}"""
+    )
   }
 
   test("None alone takes the instance upickle has for it, so it is null both ways") {

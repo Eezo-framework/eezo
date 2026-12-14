@@ -99,8 +99,9 @@ JSON array, `[]` when the list is empty, and `request.as[List[Book]]` reads one.
 upickle gives it: a `Map` under `String` keys is a JSON object. `Response.Ok(found)` with an
 `Option[Book]` answers 200 with the book, and 200 with the body `null` when there is none, so a
 handler that wants a 404 throws `NotFound`. A `ReadWriter` you declare wins, for the model and
-for the container. A model that is a field of another model still declares a `ReadWriter` of
-its own.
+for the container. A `Serde` you write for a model gives its shape inside a container too, so a
+field it hides stays hidden in a `List`. A model that is a field of another model still declares
+a `ReadWriter` of its own.
 
 An `api.Request` carries the method, the path, the query, the headers, the body and the path
 parameters, and nothing a browser session would: no session, no flash, no form and no CSRF
