@@ -40,6 +40,12 @@ class LibraryConstraintsSuite extends munit.FunSuite {
     }
   }
 
+  test("Some, Left and Right have the Mirror of a product, as a case class has") {
+    assertEquals(compileErrors("summon[scala.deriving.Mirror.ProductOf[Some[Int]]]"), "")
+    assertEquals(compileErrors("summon[scala.deriving.Mirror.ProductOf[Left[Int, Int]]]"), "")
+    assertEquals(compileErrors("summon[scala.deriving.Mirror.ProductOf[Right[Int, Int]]]"), "")
+  }
+
   test("a ujson.Value holds a Long past 2^53 as the nearest Double") {
     assertEquals(ujson.read("9007199254740993").num.toLong, 9007199254740992L)
   }
