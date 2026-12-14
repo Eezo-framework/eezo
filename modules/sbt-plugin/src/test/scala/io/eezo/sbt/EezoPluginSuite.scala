@@ -108,7 +108,7 @@ class EezoPluginSuite extends munit.FunSuite {
       "}\n"
 
   test("the witness pins RouteGenerator's current emitted shape") {
-    assertEquals(EezoPlugin.witness(false), expectedWitness)
+    assertEquals(EezoPlugin.witness(false).replace("\r", ""), expectedWitness)
   }
 
   test("the witness covers the empty-table arm, so render(Seq.empty) alone is not it") {

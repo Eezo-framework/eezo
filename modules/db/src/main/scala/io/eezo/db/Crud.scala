@@ -1,7 +1,7 @@
 package io.eezo.db
 
 import io.eezo.db.capability.*
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 
 /** CRUD by primary key, as extensions on the derived `Table[T]`. DESIGN §8.2.
   *
@@ -49,10 +49,15 @@ extension [T](t: Table[T]) {
     * something deleted it after it was read.
     */
   def updateById(id: Id[T], row: T)(using tx: Tx): Int = {
+    val (toWrite, expected) = t.versionOf(row) match {
+      case Some(v) => (t.withVersion(row, v.next), Some(v))
+      case None    => (row, None)
+    }
     val ps = tx.connection.prepareStatement(t.updateByIdSql)
     try {
-      t.encode(ps, 1, row)
+      t.encode(ps, 1, toWrite)
       Column[Id[T]].put(ps, t.columns.size + 1, id)
+      expected.foreach(v => Column[Version].put(ps, t.columns.size + 2, v))
       ps.executeUpdate()
     } finally ps.close()
   }

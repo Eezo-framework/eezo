@@ -178,7 +178,7 @@ class ConfigAppSuite extends munit.FunSuite {
       assert(!out.contains("sentinel"), out)
       out
     }
-    assertEquals(outputs.distinct, List(listed.mkString("", "\n", "\n")))
+    assertEquals(outputs.distinct.map(_.replace("\r", "")), List(listed.mkString("", "\n", "\n")))
   }
 
   test("config refuses a file that feeds from EEZO_ or states a Redacted, and lists nothing") {

@@ -8,14 +8,14 @@ class DerivationSuite extends munit.FunSuite {
   test("a field that is neither a Parser type nor a section does not compile, naming the field") {
     val errors = compileErrors(
       "case class Unreadable(port: Int, widget: DerivationSuite.Widget) derives Config"
-    )
+    ).replace("\r", "")
     assert(
       errors.contains(
         """|No Parser for io.eezo.config.DerivationSuite.Widget at field `widget`, and io.eezo.config.DerivationSuite.Widget does not derive Config either.
            |A field is a value with a Parser in scope:
            |  given Parser[io.eezo.config.DerivationSuite.Widget] = text => ... // Right(value), or Left("is not a ...")
            |or a section, a case class that derives Config.
-           |""".stripMargin
+           |""".stripMargin.replace("\r", "")
       ),
       errors
     )

@@ -4,12 +4,13 @@ import java.sql.{PreparedStatement, ResultSet, Types}
 import java.time.{Instant, LocalDate, OffsetDateTime, ZoneOffset}
 import java.util.UUID
 
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 
 trait Column[A] { self: Column[A] =>
   def pgType: PgType
   def nullable: Boolean   = false
   def checks: List[Check] = Nil
+  def default: Option[String] = None
 
   def put(ps: PreparedStatement, i: Int, a: A): Unit
   def get(rs: ResultSet, i: Int): A
@@ -18,6 +19,7 @@ trait Column[A] { self: Column[A] =>
     def pgType: PgType                                 = self.pgType
     override def nullable: Boolean                     = self.nullable
     override def checks: List[Check]                   = self.checks
+    override def default: Option[String]               = self.default
     def put(ps: PreparedStatement, i: Int, b: B): Unit = self.put(ps, i, g(b))
     def get(rs: ResultSet, i: Int): B                  = f(self.get(rs, i))
   }
@@ -26,6 +28,7 @@ trait Column[A] { self: Column[A] =>
     def pgType: PgType                                 = t
     override def nullable: Boolean                     = self.nullable
     override def checks: List[Check]                   = self.checks
+    override def default: Option[String]               = self.default
     def put(ps: PreparedStatement, i: Int, a: A): Unit = self.put(ps, i, a)
     def get(rs: ResultSet, i: Int): A                  = self.get(rs, i)
   }
@@ -34,6 +37,7 @@ trait Column[A] { self: Column[A] =>
     def pgType: PgType                                 = self.pgType
     override def nullable: Boolean                     = self.nullable
     override def checks: List[Check]                   = c :: self.checks
+    override def default: Option[String]               = self.default
     def put(ps: PreparedStatement, i: Int, a: A): Unit = self.put(ps, i, a)
     def get(rs: ResultSet, i: Int): A                  = self.get(rs, i)
   }
@@ -89,6 +93,14 @@ object Column {
     * the identity pair it used to be.
     */
   given [T]: Column[Id[T]] = Column[UUID].imap[Id[T]](Id.apply)(_.value)
+
+  given Column[Version] = new Column[Version] {
+    private val inner                                        = Column[Long]
+    def pgType: PgType                                       = inner.pgType
+    override def default: Option[String]                     = Some("1")
+    def put(ps: PreparedStatement, i: Int, a: Version): Unit = inner.put(ps, i, a.value)
+    def get(rs: ResultSet, i: Int): Version                  = Version(inner.get(rs, i))
+  }
 
   given [A](using inner: Column[A]): Column[Option[A]] = new Column[Option[A]] {
     def pgType: PgType                                         = inner.pgType

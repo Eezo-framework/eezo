@@ -64,6 +64,9 @@ final case class Unauthorized(detail: String) extends EezoException(detail)
   */
 final case class UnprocessableContent(detail: String) extends EezoException(detail)
 
+/** A write that lost an optimistic concurrency check against a newer version of the row. */
+final case class Conflict(detail: String) extends EezoException(detail)
+
 /** The request body exceeded `HttpApp.maxBodySize`. */
 final case class PayloadTooLarge(limit: Long)
     extends EezoException(s"request body exceeds the $limit byte limit")

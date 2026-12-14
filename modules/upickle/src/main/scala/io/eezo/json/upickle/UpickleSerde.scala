@@ -21,7 +21,7 @@ import _root_.upickle.core.{
 import _root_.upickle.default.{ReadWriter, Reader, Writer, macroRW, readwriter}
 import ujson.{BytesRenderer, JsVisitor, ParsingFailedException, Readable}
 
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 import io.eezo.http.api.Serde
 
 /** A key crosses the wire as the text [[io.eezo.core.Id.show]] gives, the same text it has in a
@@ -30,6 +30,9 @@ import io.eezo.http.api.Serde
   */
 given idReadWriter[A]: ReadWriter[Id[A]] =
   readwriter[String].bimap[Id[A]](_.show, text => Id(UUID.fromString(text)))
+
+given versionReadWriter: ReadWriter[Version] =
+  readwriter[Long].bimap[Version](_.value, Version.apply)
 
 /** The [[io.eezo.http.api.Serde]] of any model, through upickle.
   *
@@ -183,7 +186,16 @@ private final class UpickleSerde[A](val rw: ReadWriter[A]) extends Serde[A] {
     parsed(body).flatMap(_ => fitted(body, rw))
 
   def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, A] =
-    parsed(body).flatMap(_ => fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap)))
+    parsed(body).flatMap(_ => fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap, None)))
+
+  override def deserialize(
+      body: Array[Byte],
+      decided: Map[String, Id[Any]],
+      version: Option[(String, Version)]
+  ): Either[Serde.Failure, A] =
+    parsed(body).flatMap(_ =>
+      fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap, version))
+    )
 
   private def parsed(body: Array[Byte]): Either[Serde.Failure, Unit] =
     traced(
@@ -253,8 +265,11 @@ private final class ElementWriter[E](serde: Serde[E]) extends Writer[E] {
   }
 }
 
-private final class Decided[A](model: Visitor[Any, A], decided: Map[String, String])
-    extends Visitor.Delegate[Any, A](model) {
+private final class Decided[A](
+    model: Visitor[Any, A],
+    decided: Map[String, String],
+    version: Option[(String, Version)]
+) extends Visitor.Delegate[Any, A](model) {
 
   override def visitObject(length: Int, jsonableKeys: Boolean, index: Int): ObjVisitor[Any, A] = {
     val fields = model.visitObject(length, jsonableKeys, index)
@@ -269,7 +284,7 @@ private final class Decided[A](model: Visitor[Any, A], decided: Map[String, Stri
 
       def visitKeyValue(name: Any): Unit = {
         val text = name.toString
-        skipping = decided.contains(text)
+        skipping = decided.contains(text) || version.exists(_._1 == text)
         if (!skipping) named(text, keyIndex)
       }
 
@@ -282,6 +297,10 @@ private final class Decided[A](model: Visitor[Any, A], decided: Map[String, Stri
         decided.foreach { (name, key) =>
           named(name, index)
           fields.visitValue(fields.subVisitor.visitString(key, index), index)
+        }
+        version.foreach { (name, v) =>
+          named(name, index)
+          fields.visitValue(fields.subVisitor.visitInt64(v.value, index), index)
         }
         fields.visitEnd(index)
       }
