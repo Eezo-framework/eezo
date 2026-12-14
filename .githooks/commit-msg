@@ -13,7 +13,7 @@
 set -u
 
 file=$1
-trailer='Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>'
+trailer='Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>'
 en=$'\xe2\x80\x93'
 em=$'\xe2\x80\x94'
 status=0
