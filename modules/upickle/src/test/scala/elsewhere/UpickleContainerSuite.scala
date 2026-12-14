@@ -33,6 +33,37 @@ object Coded {
     readwriter[List[String]].bimap[List[Coded]](_.map(_.code), _.map(Coded(_)))
 }
 
+final class Veiled(val code: String)
+
+object Veiled {
+  given ReadWriter[Right[Nothing, Veiled]] =
+    readwriter[String].bimap[Right[Nothing, Veiled]](_.value.code, text => Right(Veiled(text)))
+
+  given ReadWriter[Left[Veiled, Nothing]] =
+    readwriter[String].bimap[Left[Veiled, Nothing]](_.value.code, text => Left(Veiled(text)))
+
+  given ReadWriter[(Veiled, Int)] =
+    readwriter[String].bimap[(Veiled, Int)](
+      pair => s"${pair._1.code}:${pair._2}",
+      text => (Veiled(text.takeWhile(_ != ':')), text.dropWhile(_ != ':').drop(1).toInt)
+    )
+
+  given ReadWriter[Either[Veiled, Int]] =
+    readwriter[String].bimap[Either[Veiled, Int]](
+      _.fold(veiled => s"left ${veiled.code}", number => s"right $number"),
+      text =>
+        if (text.startsWith("left ")) Left(Veiled(text.drop(5))) else Right(text.drop(6).toInt)
+    )
+
+  given ReadWriter[Map[Veiled, Int]] =
+    readwriter[List[String]].bimap[Map[Veiled, Int]](
+      _.map((veiled, number) => s"${veiled.code}=$number").toList,
+      _.map(entry =>
+        Veiled(entry.takeWhile(_ != '=')) -> entry.dropWhile(_ != '=').drop(1).toInt
+      ).toMap
+    )
+}
+
 final case class Tags(values: List[String]) extends Iterable[String] {
   def iterator: Iterator[String] = values.iterator
 }
@@ -265,6 +296,30 @@ class UpickleContainerSuite extends munit.FunSuite {
     assertEquals(
       serde.deserialize(bytes("""["a","b"]""")).map(_.map(_.code)),
       Right(List("a", "b"))
+    )
+  }
+
+  test("the author's ReadWriter of a one sided Either wins even when its element has none") {
+    val right = summon[Serde[Right[Nothing, Veiled]]]
+    assertEquals(right.serialize(Right(Veiled("a"))), "\"a\"")
+    assertEquals(right.deserialize(bytes("\"a\"")).map(_.value.code), Right("a"))
+    val left = summon[Serde[Left[Veiled, Nothing]]]
+    assertEquals(left.serialize(Left(Veiled("b"))), "\"b\"")
+    assertEquals(left.deserialize(bytes("\"b\"")).map(_.value.code), Right("b"))
+  }
+
+  test(
+    "the author's ReadWriter of an Either or a Map wins when the tuple has one and its element none"
+  ) {
+    val either = summon[Serde[Either[Veiled, Int]]]
+    assertEquals(either.serialize(Left(Veiled("a"))), "\"left a\"")
+    assertEquals(either.serialize(Right(7)), "\"right 7\"")
+    assertEquals(either.deserialize(bytes("\"left a\"")).map(_.left.map(_.code)), Right(Left("a")))
+    val map = summon[Serde[Map[Veiled, Int]]]
+    assertEquals(map.serialize(Map(Veiled("a") -> 1)), """["a=1"]""")
+    assertEquals(
+      map.deserialize(bytes("""["a=1"]""")).map(_.map((veiled, number) => veiled.code -> number)),
+      Right(Map("a" -> 1))
     )
   }
 

@@ -80,8 +80,8 @@ private inline def resolved[A, Seen <: Tuple]: ReadWriter[A] = summonFrom {
   case _               =>
     inline erasedValue[A] match {
       case _: Option[e]          => single[A, e, Seen]
-      case _: Either[Nothing, r] => wrapped[A, r, Seen](element[r, Seen])
-      case _: Either[l, Nothing] => wrapped[A, l, Seen](element[l, Seen])
+      case _: Either[Nothing, r] => sided[A, r, Seen]
+      case _: Either[l, Nothing] => sided[A, l, Seen]
       case _: Either[l, r]       => paired[A, l, r, Seen]
       case _: Array[e]           => single[A, e, Seen]
       case _                     => derived[A, Seen]
@@ -112,9 +112,26 @@ private inline def single[A, E, Seen <: Tuple]: ReadWriter[A] = summonFrom {
     }
 }
 
+private inline def sided[A, E, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: ReadWriter[E] => wrapped[A, E, Seen](element[E, Seen])
+  case _                =>
+    summonFrom {
+      case rw: ReadWriter[A] => rw
+      case _                 => wrapped[A, E, Seen](element[E, Seen])
+    }
+}
+
 private inline def paired[A, K, V, Seen <: Tuple]: ReadWriter[A] = summonFrom {
-  case _: ReadWriter[(K, V)] => between[A, K, V](element[K, Seen], element[V, Seen])
-  case _                     =>
+  case _: ReadWriter[K] =>
+    summonFrom {
+      case _: ReadWriter[V] => between[A, K, V](element[K, Seen], element[V, Seen])
+      case _                =>
+        summonFrom {
+          case rw: ReadWriter[A] => rw
+          case _                 => between[A, K, V](element[K, Seen], element[V, Seen])
+        }
+    }
+  case _ =>
     summonFrom {
       case rw: ReadWriter[A] => rw
       case _                 => between[A, K, V](element[K, Seen], element[V, Seen])
