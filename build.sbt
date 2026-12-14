@@ -144,7 +144,8 @@ lazy val db = module("db")
 // The diff and patch protocol, the client runtime, PubSub. The node tree and the HTML DSL are
 // `core`'s, and `live` adds structural diffing on top of them.
 lazy val live = module("live")
-  .dependsOn(core, http)
+  // `test->test` on `http` for the one helper that keeps the access log out of the test output.
+  .dependsOn(core, http % "compile->compile;test->test")
   // Jetty's WebSocket client, for the integration suite that drives the live socket for real.
   .settings(libraryDependencies += jettyWsClient)
 
@@ -156,7 +157,8 @@ lazy val live = module("live")
 // where both modules are already visible. Depending on `db` would put a driver on the classpath of
 // every application that has a login page and no database.
 lazy val auth = module("auth")
-  .dependsOn(core, http)
+  // `test->test` on `http` for the one helper that keeps the access log out of the test output.
+  .dependsOn(core, http % "compile->compile;test->test")
   // Jetty's WebSocket client is test scoped, so it does not arrive with `http`: `GuardSuite` boots
   // a server and reads a guarded handshake's refusal off the wire, the same artifact `http` and
   // `live` drive their own sockets with.
@@ -183,12 +185,13 @@ lazy val testkit = module("testkit").dependsOn(core, http, db, live)
 // `core`, here and on the two layers, is what lets every entry trait suite share `core`'s
 // `Captured`; on `live` and `auth` it is what lets `BoundLivePageSuite`, the one place a real
 // guard, a real session and a real live socket meet, share `live`'s socket rig and `auth`'s planted
-// sign in rather than spell either a second time.
+// sign in rather than spell either a second time. On `http` it is for the one helper that keeps
+// the access log out of the test output.
 lazy val eezo = (project in file("modules/eezo"))
   .dependsOn(
     core   % "compile->compile;test->test",
     config % "compile->compile;test->test",
-    http,
+    http   % "compile->compile;test->test",
     db,
     live % "compile->compile;test->test",
     auth % "compile->compile;test->test"
