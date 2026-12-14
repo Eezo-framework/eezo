@@ -119,10 +119,8 @@ object Resource {
     new Resource[A] {
       def routes(store: Store[A], guarded: Guarded[A]): Seq[Route] =
         new Pages(
-          model.name,
-          model.keyOf,
+          model,
           actions,
-          model.plural,
           collection,
           guarded,
           declared,
@@ -138,15 +136,16 @@ object Resource {
     * every handler here reads the same answers whether or not the model is owned.
     */
   private final class Pages[A](
-      modelName: String,
-      keyOf: A => Id[A],
+      model: Model[A],
       actions: Actions[A],
-      plural: String,
       collection: Url,
       guarded: Guarded[A],
       declared: Form[A],
       ownership: Ownership[A]
   ) {
+    private val modelName: String = model.name
+    private val keyOf: A => Id[A] = model.keyOf
+    private val plural: String    = model.plural
 
     /** The form every page renders and every write parses, with the owner field hidden when the
       * model is owned.
@@ -189,6 +188,13 @@ object Resource {
         Seq(Response.HtmlContentType),
         // The whole page the form was already on, heading and all. Coming back to a bare form
         // reads as a different screen, which is the opposite of what returning the typing is for.
+        Body.Html(page(heading, h1(heading), rendered, backToIndex))
+      )
+
+    private def conflict(heading: String, rendered: Html): Response =
+      Response(
+        409,
+        Seq(Response.HtmlContentType),
         Body.Html(page(heading, h1(heading), rendered, backToIndex))
       )
 
@@ -273,12 +279,11 @@ object Resource {
     private def submit(
         request: Request,
         key: Id[A],
-        action: Action,
         heading: String,
         target: Url,
         verb: Method,
         existing: Option[A] = None
-    )(persist: A => Boolean): Response =
+    )(persist: A => Either[Response, Unit]): Response =
       shape.parse(ownership.body(request, existing), Some(key.show)) match {
         case Left(errors) =>
           rejected(
@@ -286,15 +291,17 @@ object Resource {
             shape.render(target, verb, None, request.csrf, errors, request.form)
           )
         case Right(record) =>
-          if (!persist(record)) ownership.missing(request, key, action)
-          Response.Redirect(afterWrite(key))
+          persist(record) match {
+            case Right(())      => Response.Redirect(afterWrite(key))
+            case Left(response) => response
+          }
       }
 
     private def create: Handler = request => {
       val key = Id.gen[A]()
-      submit(request, key, Action.Create, s"New $modelName", collection, Method.POST) { record =>
+      submit(request, key, s"New $modelName", collection, Method.POST) { record =>
         ownership.storeFor(request, Action.Create).insert(key, record)
-        true
+        Right(())
       }
     }
 
@@ -344,16 +351,48 @@ object Resource {
       val key    = request.param[Id[A]]("id")
       val target = ownership.storeFor(request, Action.Update)
 
+      model.versionField.foreach { vField =>
+        if (!request.form.contains(vField)) throw BadRequest(s"$vField is required")
+      }
+
+      val heading   = s"Edit $modelName"
+      val targetUrl = member(key)
+
       submit(
         request,
         key,
-        Action.Update,
-        s"Edit $modelName",
-        member(key),
+        heading,
+        targetUrl,
         Method.PUT,
         ownership.keeping(request, key, target)
       ) { record =>
-        target.update(key, record)
+        if (InMemoryStore.updateRow(target, key, record, model.versionOf, model.withVersion))
+          Right(())
+        else
+          model.versionField.flatMap(vf => target.find(key).map(vf -> _)) match {
+            case Some((vField, latest)) =>
+              val latestVersion = model.versionOf(latest).get.show
+              val updatedRaw    = request.form + (vField -> Seq(latestVersion))
+              val msg           =
+                "This record was modified by another user since you opened it. " +
+                  "Your changes are shown below; save again to overwrite."
+              Left(
+                conflict(
+                  heading,
+                  shape.render(
+                    targetUrl,
+                    Method.PUT,
+                    None,
+                    request.csrf,
+                    FormErrors.empty,
+                    updatedRaw,
+                    Some(msg)
+                  )
+                )
+              )
+            case None =>
+              ownership.missing(request, key, Action.Update)
+          }
       }
     }
 

@@ -28,8 +28,9 @@ stops the boot and reaches no boundary at all.
 ## Refusing from a handler
 
 Throw one of the sealed set in `io.eezo.http`: `BadRequest(detail)`, `Unauthorized(detail)`,
-`Forbidden(detail)`, `NotFound(path)`, `MethodNotAllowed(allowed)`, `PayloadTooLarge(limit)`,
-`UnprocessableContent(detail)`, `NotImplemented(method)`. None of them carries a status. The
+`Forbidden(detail)`, `NotFound(path)`, `MethodNotAllowed(allowed)`, `Conflict(detail)`,
+`PayloadTooLarge(limit)`, `UnprocessableContent(detail)`, `NotImplemented(method)`. None of them
+carries a status. The
 request boundary picks it, and renders the status, a title and the detail as a page or as an
 `application/problem+json` document: an API route always answers with the document, and every
 other failure is the page when the caller names `text/html` in `Accept` and the document when it

@@ -4,6 +4,7 @@ import scala.annotation.implicitNotFound
 import scala.compiletime.{constValue, constValueTuple, summonAll}
 import scala.deriving.Mirror
 
+import io.eezo.core.Version
 import io.eezo.core.html.{Attrs, Html, Url}
 import io.eezo.core.html.Tags.*
 
@@ -91,7 +92,8 @@ trait Form[A] {
       value: Option[A],
       token: Csrf.Token,
       errors: FormErrors = FormErrors.empty,
-      raw: Map[String, Seq[String]] = Map.empty
+      raw: Map[String, Seq[String]] = Map.empty,
+      banner: Option[String] = None
   ): Html
 
   /** Reads a submission.
@@ -160,13 +162,16 @@ object Form {
     * site, which `research/derivation-design.md` §6.3 rules out for exactly this reason. The
     * anonymous class lives in `make`, which is compiled once.
     */
-  inline def derived[A](using m: Mirror.ProductOf[A]): Form[A] =
+  inline def derived[A](using m: Mirror.ProductOf[A]): Form[A] = {
+    val vIdx = Model.versionIndex[m.MirroredElemTypes](0, -1)
     make[A](
       constValue[m.MirroredLabel],
       constValueTuple[m.MirroredElemLabels].toList.map(_.asInstanceOf[String]),
       summonAll[Tuple.Map[m.MirroredElemTypes, Field]].toList.asInstanceOf[List[Field[Any]]],
-      values => m.fromProduct(Tuple.fromArray(values))
+      values => m.fromProduct(Tuple.fromArray(values)),
+      versionIndex = Option.when(vIdx >= 0)(vIdx)
     )
+  }
 
   /** The key is the field literally named `id`, matching what `db`'s `TableMacro` enforces. Located
     * by name and not by type, and optional: `Login(email, password)` has none, forms, and parses.
@@ -192,20 +197,21 @@ object Form {
       labels: List[String],
       instances: List[Field[Any]],
       build: Array[Any] => A,
-      hidden: Set[String] = Set.empty
+      hidden: Set[String] = Set.empty,
+      versionIndex: Option[Int]
   ): Form[A] = {
     val keyIndex = labels.indexOf(KeyName)
 
     val visible: Seq[(FormField, Int)] =
       labels.zip(instances).zipWithIndex.collect {
-        case ((name, field), i) if i != keyIndex && !hidden(name) =>
+        case ((name, field), i) if i != keyIndex && !versionIndex.contains(i) && !hidden(name) =>
           FormField(name, humanise(name), field.inputType) -> i
       }
 
     new Form[A] {
 
       def without(name: String): Form[A] =
-        make(modelName, labels, instances, build, hidden + name)
+        make(modelName, labels, instances, build, hidden + name, versionIndex)
 
       val fields: Seq[FormField] = visible.map(_._1)
 
@@ -231,9 +237,18 @@ object Form {
           value: Option[A],
           token: Csrf.Token,
           errors: FormErrors,
-          raw: Map[String, Seq[String]]
+          raw: Map[String, Seq[String]],
+          banner: Option[String]
       ): Html = {
-        val reserved = Form.reserved(method, token)
+        val reserved     = Form.reserved(method, token)
+        val versionInput = versionIndex.toSeq.flatMap { vIdx =>
+          val vName = labels(vIdx)
+          raw
+            .get(vName)
+            .flatMap(_.headOption)
+            .orElse(value.map(text(_, vIdx)))
+            .map(v => input(Attrs.tpe := "hidden", Attrs.name := vName, Attrs.value := v))
+        }
 
         val rows = visible.map { case (f, i) =>
           val current  = raw.get(f.name).flatMap(_.headOption).orElse(value.map(text(_, i)))
@@ -269,6 +284,8 @@ object Form {
           Attrs.action := Response.asUrl(action),
           Attrs.method := (if (method == Method.GET) "get" else "post"),
           reserved,
+          versionInput,
+          banner.map(m => p(Attrs.cls := "error", m)).toSeq,
           rows,
           button(Attrs.tpe := "submit", "Save")
         )
@@ -289,6 +306,16 @@ object Form {
             field.read(raw) match {
               case Right(v)  => values(i) = v
               case Left(why) => throw BadRequest(s"$name $why")
+            }
+          } else if (versionIndex.contains(i)) {
+            data.get(name).flatMap(_.headOption) match {
+              case Some(text) =>
+                field.read(text) match {
+                  case Right(v)  => values(i) = v
+                  case Left(why) => throw BadRequest(s"$name $why")
+                }
+              case None =>
+                values(i) = Version.initial
             }
           } else
             data.get(name).flatMap(_.headOption) match {
