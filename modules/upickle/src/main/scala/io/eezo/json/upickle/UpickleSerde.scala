@@ -55,22 +55,40 @@ given idReadWriter[A]: ReadWriter[Id[A]] =
   * model sits in a container must write JSON text: the adapter throws an `IllegalStateException`
   * when it writes other text.
   */
-inline given serde[A]: Serde[A] = adapt(resolved[A])
+inline given serde[A]: Serde[A] = adapt(resolved[A, A *: EmptyTuple])
 
-private inline def resolved[A]: ReadWriter[A] = summonFrom {
-  case _: (A <:< Null) => summonInline[ReadWriter[A]]
-  case _               =>
-    inline erasedValue[A] match {
-      case _: Option[e]          => single[A, e]
-      case _: Either[Nothing, ?] => derived[A]
-      case _: Either[?, Nothing] => derived[A]
-      case _: Either[l, r]       => paired[A, l, r]
-      case _: Array[e]           => single[A, e]
-      case _                     => derived[A]
+private type Same[X, Y] <: Boolean = X match {
+  case Y =>
+    Y match {
+      case X => true
+      case _ => false
+    }
+  case _ => false
+}
+
+private type Met[Seen <: Tuple, E] <: Boolean = Seen match {
+  case EmptyTuple => false
+  case h *: t     =>
+    Same[h, E] match {
+      case true  => true
+      case false => Met[t, E]
     }
 }
 
-private inline def derived[A]: ReadWriter[A] = summonFrom {
+private inline def resolved[A, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: (A <:< Null) => summonInline[ReadWriter[A]]
+  case _               =>
+    inline erasedValue[A] match {
+      case _: Option[e]          => single[A, e, Seen]
+      case _: Either[Nothing, r] => wrapped[A, r, Seen](element[r, Seen])
+      case _: Either[l, Nothing] => wrapped[A, l, Seen](element[l, Seen])
+      case _: Either[l, r]       => paired[A, l, r, Seen]
+      case _: Array[e]           => single[A, e, Seen]
+      case _                     => derived[A, Seen]
+    }
+}
+
+private inline def derived[A, Seen <: Tuple]: ReadWriter[A] = summonFrom {
   case given Mirror.ProductOf[A] =>
     summonFrom {
       case rw: ReadWriter[A] => rw
@@ -79,33 +97,34 @@ private inline def derived[A]: ReadWriter[A] = summonFrom {
     }
   case _ =>
     inline erasedValue[A] match {
-      case _: scala.collection.Map[k, v] => paired[A, k, v]
-      case _: Iterable[e]                => single[A, e]
+      case _: scala.collection.Map[k, v] => paired[A, k, v, Seen]
+      case _: Iterable[e]                => single[A, e, Seen]
       case _                             => summonInline[ReadWriter[A]]
     }
 }
 
-private inline def single[A, E]: ReadWriter[A] = summonFrom {
-  case _: ReadWriter[E] => around[A, E](element[E])
+private inline def single[A, E, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: ReadWriter[E] => around[A, E](element[E, Seen])
   case _                =>
     summonFrom {
       case rw: ReadWriter[A] => rw
-      case _                 => around[A, E](element[E])
+      case _                 => around[A, E](element[E, Seen])
     }
 }
 
-private inline def paired[A, K, V]: ReadWriter[A] = summonFrom {
-  case _: ReadWriter[(K, V)] => between[A, K, V](element[K], element[V])
+private inline def paired[A, K, V, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: ReadWriter[(K, V)] => between[A, K, V](element[K, Seen], element[V, Seen])
   case _                     =>
     summonFrom {
       case rw: ReadWriter[A] => rw
-      case _                 => between[A, K, V](element[K], element[V])
+      case _                 => between[A, K, V](element[K, Seen], element[V, Seen])
     }
 }
 
-private inline def element[E]: ReadWriter[E] = summonFrom {
-  case serde: Serde[E] => readWriter(serde)
-  case _               => resolved[E]
+private inline def element[E, Seen <: Tuple]: ReadWriter[E] = summonFrom {
+  case serde: Serde[E]            => readWriter(serde)
+  case _: (Met[Seen, E] =:= true) => summonInline[ReadWriter[E]]
+  case _                          => resolved[E, E *: Seen]
 }
 
 private def readWriter[E](serde: Serde[E]): ReadWriter[E] = serde match {
@@ -117,6 +136,14 @@ private inline def around[A, E](element: ReadWriter[E]): ReadWriter[A] = {
   object within {
     given ReadWriter[E]          = element
     val container: ReadWriter[A] = summonInline[ReadWriter[A]]
+  }
+  within.container
+}
+
+private inline def wrapped[A, E, Seen <: Tuple](element: ReadWriter[E]): ReadWriter[A] = {
+  object within {
+    given ReadWriter[E]          = element
+    val container: ReadWriter[A] = derived[A, Seen]
   }
   within.container
 }

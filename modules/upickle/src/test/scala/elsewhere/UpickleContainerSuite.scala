@@ -56,6 +56,57 @@ object Masked extends Serde[Account] {
     deserialize(body)
 }
 
+final class Tree extends Iterable[Tree] {
+  def iterator: Iterator[Tree] = Iterator.empty
+}
+
+object Tree {
+  given ReadWriter[Tree] = readwriter[String].bimap[Tree](_ => "tree", _ => new Tree)
+}
+
+final class Graph extends scala.collection.immutable.AbstractMap[String, Graph] {
+  def get(key: String): Option[Graph]                               = None
+  def iterator: Iterator[(String, Graph)]                           = Iterator.empty
+  def removed(key: String): Graph                                   = this
+  def updated[V1 >: Graph](key: String, value: V1): Map[String, V1] = Map(key -> value)
+}
+
+object Graph {
+  given ReadWriter[Graph] = readwriter[String].bimap[Graph](_ => "graph", _ => new Graph)
+}
+
+final class Rose extends Iterable[List[Rose]] {
+  def iterator: Iterator[List[Rose]] = Iterator.empty
+}
+
+object Rose {
+  given ReadWriter[Rose] = readwriter[String].bimap[Rose](_ => "rose", _ => new Rose)
+}
+
+final class Opt extends Iterable[Option[Opt]] {
+  def iterator: Iterator[Option[Opt]] = Iterator.empty
+}
+
+object Opt {
+  given ReadWriter[Opt] = readwriter[String].bimap[Opt](_ => "opt", _ => new Opt)
+}
+
+final class Forest extends Iterable[Grove] {
+  def iterator: Iterator[Grove] = Iterator.empty
+}
+
+final class Grove extends Iterable[Forest] {
+  def iterator: Iterator[Forest] = Iterator.empty
+}
+
+object Forest {
+  given ReadWriter[Forest] = readwriter[String].bimap[Forest](_ => "forest", _ => new Forest)
+}
+
+object Grove {
+  given ReadWriter[Grove] = readwriter[String].bimap[Grove](_ => "grove", _ => new Grove)
+}
+
 final case class Raw(text: String)
 
 object Echo extends Serde[Raw] {
@@ -314,9 +365,66 @@ class UpickleContainerSuite extends munit.FunSuite {
       summon[Serde[List[Option[Account]]]].deserialize(bytes(s"[null,$one]")),
       Right(List(None, Some(read)))
     )
+    assertEquals(
+      summon[Serde[Vector[Account]]].deserialize(bytes(s"[$one]")),
+      Right(Vector(read))
+    )
+    assertEquals(
+      summon[Serde[Array[Account]]].deserialize(bytes(s"[$one]")).map(_.toList),
+      Right(List(read))
+    )
+    assertEquals(
+      summon[Serde[Either[String, Account]]].deserialize(bytes(s"[1,$one]")),
+      Right(Right(read))
+    )
+    assertEquals(
+      summon[Serde[List[Map[String, Vector[Option[Account]]]]]]
+        .deserialize(bytes(s"""[{"a":[$one]}]""")),
+      Right(List(Map("a" -> Vector(Some(read)))))
+    )
   }
 
-  test("an element crosses the Serde of the application byte for byte, a number past 2^53 too") {
+  test("a Right or a Left with Nothing on the other side hides what the Serde of its model hides") {
+    given ReadWriter[Account] = macroRW
+    given Serde[Account]      = Masked
+    val ada                   = Account("ada@eezo.io", "s3cret")
+    val read                  = Account("ada@eezo.io", "")
+    val right                 = """{"$type":"Right","value":{"email":"ada@eezo.io"}}"""
+    val left                  = """{"$type":"Left","value":{"email":"ada@eezo.io"}}"""
+    assertEquals(write(ada), """{"email":"ada@eezo.io","secret":"s3cret"}""")
+    assertEquals(summon[Serde[Account]].serialize(ada), """{"email":"ada@eezo.io"}""")
+    val onRight = summon[Serde[Right[Nothing, Account]]]
+    val onLeft  = summon[Serde[Left[Account, Nothing]]]
+    assertEquals(onRight.serialize(Right(ada)), right)
+    assertEquals(onLeft.serialize(Left(ada)), left)
+    assertEquals(onRight.deserialize(bytes(right)), Right(Right(read)))
+    assertEquals(onLeft.deserialize(bytes(left)), Right(Left(read)))
+  }
+
+  test("an Iterable of itself with a ReadWriter of its own takes that ReadWriter") {
+    assertEquals(summon[Serde[Tree]].serialize(new Tree), "\"tree\"")
+    assert(summon[Serde[Tree]].deserialize(bytes("\"tree\"")).isRight)
+    assert(
+      !clue(compileErrors("summon[Serde[Tree]]")).contains("Maximal number of successive inlines")
+    )
+    assertEquals(summon[Serde[Graph]].serialize(new Graph), "\"graph\"")
+  }
+
+  test("an Iterable of itself through another type takes its own ReadWriter too") {
+    assertEquals(summon[Serde[Rose]].serialize(new Rose), "\"rose\"")
+    assertEquals(summon[Serde[Opt]].serialize(new Opt), "\"opt\"")
+    assertEquals(summon[Serde[Forest]].serialize(new Forest), "\"forest\"")
+    assertEquals(summon[Serde[Grove]].serialize(new Grove), "\"grove\"")
+    assert(summon[Serde[Rose]].deserialize(bytes("\"rose\"")).isRight)
+    assert(summon[Serde[Forest]].deserialize(bytes("\"forest\"")).isRight)
+    val refused = compileErrors("summon[Serde[Rose]]") + compileErrors("summon[Serde[Opt]]") +
+      compileErrors("summon[Serde[Forest]]") + compileErrors("summon[Serde[Grove]]")
+    assert(!clue(refused).contains("Maximal number of successive inlines"))
+  }
+
+  test(
+    "the JSON value and the exact number text of an element cross the Serde of the application"
+  ) {
     given Serde[Raw] = Echo
     val each         = List(
       "true",
@@ -332,6 +440,22 @@ class UpickleContainerSuite extends munit.FunSuite {
     val serde = summon[Serde[List[Raw]]]
     assertEquals(serde.serialize(each.map(Raw(_))), text)
     assertEquals(serde.deserialize(bytes(text)), Right(each.map(Raw(_))))
+  }
+
+  test("an element reaches the Serde of the application in compact form") {
+    given Serde[Raw] = Echo
+    assertEquals(
+      summon[Serde[List[Raw]]].deserialize(bytes("""[ { "n" : 1 } , [ 2 , 3 ] ]""")),
+      Right(List(Raw("""{"n":1}"""), Raw("[2,3]")))
+    )
+    assertEquals(
+      summon[Serde[List[Raw]]].deserialize(bytes("[\"\\u0041\"]")),
+      Right(List(Raw("\"A\"")))
+    )
+    assertEquals(
+      summon[Serde[List[Raw]]].serialize(List(Raw("""{ "n" : 1 }"""))),
+      """[{"n":1}]"""
+    )
   }
 
   test("a refusal by the Serde of an element is Unfit at the path of the element") {
