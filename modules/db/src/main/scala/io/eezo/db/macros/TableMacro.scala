@@ -75,11 +75,13 @@ object TableMacro {
       f.tpe.asType match {
         case '[t] =>
           val c                            = column[t](f)
+          val rt                           = refTarget[t]
+          val name                         = Expr(TableRules.columnName(f.name, rt.isDefined))
           val target: Expr[Option[String]] =
-            refTarget[t].map(r => '{ Some($r.table) }).getOrElse('{ None })
+            rt.map(r => '{ Some($r.table) }).getOrElse('{ None })
           '{
             ColumnDef
-              .of[t](${ columnName[t](f) }, ${ Expr(TableRules.isKey(f.name)) }, $target)(using $c)
+              .of[t]($name, ${ Expr(TableRules.isKey(f.name)) }, $target)(using $c)
           }
       }
 
