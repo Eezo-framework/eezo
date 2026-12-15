@@ -28,8 +28,9 @@ stops the boot and reaches no boundary at all.
 ## Refusing from a handler
 
 Throw one of the sealed set in `io.eezo.http`: `BadRequest(detail)`, `Unauthorized(detail)`,
-`Forbidden(detail)`, `NotFound(path)`, `MethodNotAllowed(allowed)`, `PayloadTooLarge(limit)`,
-`UnprocessableContent(detail)`, `NotImplemented(method)`. None of them carries a status. The
+`Forbidden(detail)`, `NotFound(path)`, `MethodNotAllowed(allowed)`, `Conflict(detail)`,
+`PayloadTooLarge(limit)`, `UnprocessableContent(detail)`, `NotImplemented(method)`. None of them
+carries a status. The
 request boundary picks it, and renders a problem page with the status, a title and the detail.
 So a 404 is `throw NotFound(request.path)`, which is what a derived `show` does for a missing
 row. Its detail always reads `no route matches <path>`, row or route. For a 404 with your own

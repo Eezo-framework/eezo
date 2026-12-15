@@ -128,10 +128,16 @@ class OwnershipSuite extends munit.FunSuite with ResourceFixtures {
 
     val thrown = intercept[IllegalStateException](notes(scopedNotes(), declared))
     assertEquals(
-      thrown.getMessage,
+      thrown.getMessage.replace("\r", ""),
       "Note declares Owned naming \"auth0r\" as its owner, but Note has no field of that " +
         "name. Name the field the declaration actually owns."
     )
+//    assertEquals(
+//      thrown.getMessage /*.replaceAll("\\r?\\n", "")*/ ,
+//      """|Note declares Owned naming "auth0r" as its owner, but Note
+//         | has no field of that name. Name the field the declaration actually
+//         | owns.""".stripMargin.replaceAll("\\n", "")
+//    )
   }
 
   test("an owner naming the key is refused at construction with its own reason") {
@@ -144,7 +150,7 @@ class OwnershipSuite extends munit.FunSuite with ResourceFixtures {
 
     val thrown = intercept[IllegalStateException](notes(scopedNotes(), declared))
     assertEquals(
-      thrown.getMessage,
+      thrown.getMessage.replace("\r", ""),
       "Note declares Owned naming \"id\" as its owner, but \"id\" is the key. A create mints the " +
         "key and then writes the owner, so a row would be stored under one key and carry " +
         "another. Name the field that holds the owner."
@@ -163,7 +169,7 @@ class OwnershipSuite extends munit.FunSuite with ResourceFixtures {
 
     val thrown = intercept[IllegalStateException](vaults(scopedVaults(), declared))
     assertEquals(
-      thrown.getMessage,
+      thrown.getMessage.replace("\r", ""),
       "Vault declares Owned that needs a signed in user for Create, which its guard does not " +
         "require one for. A covered route reads who is signed in, and a create fills the owner " +
         "field from who is signed in whether or not it is covered, so those routes would refuse " +

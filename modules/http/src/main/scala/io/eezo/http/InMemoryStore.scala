@@ -2,7 +2,7 @@ package io.eezo.http
 
 import scala.collection.mutable
 
-import io.eezo.core.{Id, OwnedStore, OwnerOf, Store}
+import io.eezo.core.{Id, OwnedStore, OwnerOf, Store, Version}
 
 /** The in-memory half of [[io.eezo.core.Store]]: where a model's rows live when nothing persists
   * them.
@@ -67,9 +67,32 @@ object InMemoryStore {
     * The check and the write it guards are taken under the rows' own monitor, which is [[Impl]]'s,
     * so a foreign row cannot become the caller's between the two.
     */
+  private[http] trait VersionAware[A] {
+    def updateVersioned(key: Id[A], row: A, get: A => Version, set: (A, Version) => A): Boolean
+  }
+
+  private[eezo] def updateRow[A](
+      store: Store[A],
+      key: Id[A],
+      row: A,
+      versionOf: A => Option[Version],
+      withVersion: (A, Version) => A
+  ): Boolean =
+    versionOf(row) match {
+      case Some(_) =>
+        store match {
+          case va: VersionAware[A] @unchecked =>
+            va.updateVersioned(key, row, r => versionOf(r).get, withVersion)
+          case _ =>
+            store.update(key, row)
+        }
+      case None =>
+        store.update(key, row)
+    }
+
   private[http] def narrowing[A, V](rows: Store[A], ownerOf: OwnerOf[A, V]): OwnedStore[A, V] =
     new OwnedStore[A, V] {
-      def by(owner: V): Store[A] = new Store[A] {
+      def by(owner: V): Store[A] = new Store[A] with VersionAware[A] {
 
         def all(): Seq[A] = rows.all().filter(mine)
 
@@ -82,6 +105,19 @@ object InMemoryStore {
 
         def update(key: Id[A], row: A): Boolean =
           rows.synchronized(find(key).isDefined && rows.update(key, row))
+
+        def updateVersioned(
+            key: Id[A],
+            row: A,
+            get: A => Version,
+            set: (A, Version) => A
+        ): Boolean =
+          rows.synchronized {
+            find(key).isDefined && (rows match {
+              case va: VersionAware[A] @unchecked => va.updateVersioned(key, row, get, set)
+              case _                              => rows.update(key, row)
+            })
+          }
 
         def delete(key: Id[A]): Boolean =
           rows.synchronized(find(key).isDefined && rows.delete(key))
@@ -103,7 +139,7 @@ object InMemoryStore {
     * and `all()` iterating while another thread inserts is the corruption this exists to prevent,
     * which a per-operation atomicity guarantee does not cover.
     */
-  private final class Impl[A] extends Store[A] {
+  private final class Impl[A] extends Store[A] with VersionAware[A] {
 
     private val rows: mutable.TreeMap[String, A] = mutable.TreeMap.empty
 
@@ -123,6 +159,17 @@ object InMemoryStore {
         else {
           val _ = rows.put(at, row)
           true
+        }
+      }
+
+    def updateVersioned(key: Id[A], row: A, get: A => Version, set: (A, Version) => A): Boolean =
+      synchronized {
+        val at = slot(key)
+        rows.get(at) match {
+          case Some(existing) if get(existing) == get(row) =>
+            val _ = rows.put(at, set(row, get(row).next))
+            true
+          case _ => false
         }
       }
 

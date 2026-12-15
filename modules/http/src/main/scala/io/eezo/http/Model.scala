@@ -3,7 +3,7 @@ package io.eezo.http
 import scala.compiletime.{constValue, constValueTuple, erasedValue, error}
 import scala.deriving.Mirror
 
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 import io.eezo.core.html.Url
 import io.eezo.core.internal.util.snake
 
@@ -21,7 +21,8 @@ private[http] final class Model[A](
     val name: String,
     val labels: List[String],
     val keyIndex: Int,
-    build: Array[Any] => A
+    build: Array[Any] => A,
+    val versionIndex: Option[Int] = None
 ) {
 
   /** The route name, inflected off the class name.
@@ -41,6 +42,14 @@ private[http] final class Model[A](
   def keyOf(row: A): Id[A] =
     row.asInstanceOf[Product].productElement(keyIndex).asInstanceOf[Id[A]]
 
+  val versionField: Option[String] = versionIndex.map(labels)
+
+  def versionOf(row: A): Option[Version] =
+    versionIndex.map(i => row.asInstanceOf[Product].productElement(i).asInstanceOf[Version])
+
+  def withVersion(row: A, v: Version): A =
+    versionIndex.fold(row)(i => set(row, i -> v))
+
   /** The row with fields replaced, addressed by position rather than by name so that a caller
     * writing the same fields on every request looks the names up once, when it mounts. All of them
     * in one rebuild, applied in the order given, so a later write wins over an earlier one.
@@ -57,13 +66,32 @@ private[http] object Model {
   /** `derivation` is an inline literal because `compiletime.error` accepts only a message it can
     * fold to a constant, and a refusal that names the derivation the user wrote reads as theirs.
     */
-  inline def of[A](inline derivation: String)(using m: Mirror.ProductOf[A]): Model[A] =
+  inline def of[A](inline derivation: String)(using m: Mirror.ProductOf[A]): Model[A] = {
+    val vIdx = versionIndex[m.MirroredElemTypes](0, -1)
     new Model[A](
       constValue[m.MirroredLabel],
       constValueTuple[m.MirroredElemLabels].toList.map(_.asInstanceOf[String]),
       keyIndex[A, m.MirroredElemLabels, m.MirroredElemTypes](derivation, 0),
-      values => m.fromProduct(Tuple.fromArray(values))
+      values => m.fromProduct(Tuple.fromArray(values)),
+      Option.when(vIdx >= 0)(vIdx)
     )
+  }
+
+  private[http] inline def versionIndex[Types <: Tuple](
+      inline soFar: Int,
+      inline found: Int
+  ): Int =
+    inline erasedValue[Types] match {
+      case _: EmptyTuple     => found
+      case _: (tpe *: types) =>
+        inline erasedValue[tpe] match {
+          case _: Version =>
+            inline if (found >= 0)
+              error("A model can have at most one `Version` field.")
+            else versionIndex[types](soFar + 1, soFar)
+          case _ => versionIndex[types](soFar + 1, found)
+        }
+    }
 
   /** The index of the field named `id`, which has to be typed `Id[A]`.
     *

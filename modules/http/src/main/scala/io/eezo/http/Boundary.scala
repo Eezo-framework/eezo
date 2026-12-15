@@ -44,6 +44,7 @@ private[http] object Boundary {
         case MethodNotAllowed(allowed) =>
           Resolution(Problem(405, e.getMessage, path), Seq("Allow" -> allowed.mkString(", ")))
         case PayloadTooLarge(_)           => Resolution(Problem(413, e.getMessage, path))
+        case Conflict(detail)             => Resolution(Problem(409, detail, path))
         case UnprocessableContent(detail) => Resolution(Problem(422, detail, path))
         case NotImplemented(_)            => Resolution(Problem(501, e.getMessage, path))
         case InternalServerError(cause)   =>

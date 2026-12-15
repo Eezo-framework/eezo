@@ -13,7 +13,8 @@ final case class ColumnDef(
     nullable: Boolean,
     primaryKey: Boolean,
     checks: List[Check],
-    references: Option[String] = None
+    references: Option[String] = None,
+    default: Option[String] = None
 ) {
   def quoted: String = "\"" + name + "\""
 }
@@ -24,11 +25,15 @@ object ColumnDef {
       primaryKey: Boolean = false,
       references: Option[String] = None
   )(using c: Column[A]): ColumnDef =
-    ColumnDef(name, c.pgType, c.nullable, primaryKey, c.checks, references)
+    ColumnDef(name, c.pgType, c.nullable, primaryKey, c.checks, references, c.default)
 }
 
 /** A table's columns, for the statements that address rows rather than shape. */
-final case class TableDef(name: String, columns: List[ColumnDef]) {
+final case class TableDef(
+    name: String,
+    columns: List[ColumnDef],
+    versionColumn: Option[ColumnDef] = None
+) {
   def quoted: String = "\"" + name + "\""
 
   def insert: String = {
@@ -65,7 +70,8 @@ final case class TableDef(name: String, columns: List[ColumnDef]) {
     */
   def updateById: String = {
     val sets = columns.map(c => s"${c.quoted} = ?").mkString(", ")
-    s"update $quoted set $sets where ${idColumn.quoted} = ?"
+    val ver  = versionColumn.map(v => s" and ${v.quoted} = ?").getOrElse("")
+    s"update $quoted set $sets where ${idColumn.quoted} = ?$ver"
   }
 
   def deleteById: String = s"delete from $quoted where ${idColumn.quoted} = ?"

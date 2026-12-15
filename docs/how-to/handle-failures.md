@@ -13,6 +13,7 @@ throw NotFound(request.path)
 throw BadRequest("pages must be a number")
 throw Forbidden("this Book belongs to another user")
 throw MethodNotAllowed(Seq(Method.GET))
+throw Conflict("the record was modified elsewhere")
 throw PayloadTooLarge(limit)
 ```
 
