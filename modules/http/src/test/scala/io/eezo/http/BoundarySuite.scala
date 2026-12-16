@@ -148,6 +148,9 @@ class BoundarySuite extends munit.FunSuite {
     assert(Boundary.isBrowser(Seq("text/html;q=zero")))
     assert(Boundary.isBrowser(Seq("text/html;q=")))
     assert(Boundary.isBrowser(Seq("text/html;q")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0=")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0==")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0=0")))
     assert(Boundary.isBrowser(Seq("text/html;;")))
     assert(!Boundary.isBrowser(Seq(";;text/html")))
   }

@@ -113,7 +113,7 @@ private[http] object Boundary {
   private def quotedStep(char: Char): Int = if (char == '\\') 2 else 1
 
   private def refusesRange(parameter: String): Boolean =
-    parameter.split('=') match {
+    parameter.split("=", 2) match {
       case Array(name, value) if name.trim == "q" => value.trim.toDoubleOption.contains(0.0)
       case _                                      => false
     }
