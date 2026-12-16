@@ -2,15 +2,11 @@ package io.eezo.http
 
 /** A failure, as RFC 9457 section 3's data model.
   *
-  * One value, two renderings: a browser route answers it as eezo's error page, and an API route as
-  * `application/problem+json`, so the HTML and JSON paths cannot diverge on errors. Which one is
-  * the route's kind, never the `Accept` header: a browser hitting a missing widget gets a page, not
-  * raw JSON, and eezo does not negotiate, which is out of scope.
+  * One value, two renderings: eezo's error page and `application/problem+json`. An API route always
+  * answers it as JSON. Anywhere else a caller that names `text/html` in `Accept`, which every
+  * browser does, gets the page, and any other caller gets the JSON.
   *
-  * `tpe` is RFC 9457's `type` member, spelled the way `core`'s HTML DSL already spells that
-  * keyword. It stays `about:blank`: minting `https://eezo.io/problems/...` URIs is a documentation
-  * obligation taken on before eezo has documentation, and section 4.2.1 makes `title` the status
-  * phrase exactly when `type` is `about:blank`.
+  * `tpe` is RFC 9457's `type` member. It is `about:blank`, and `title` is the status phrase.
   */
 final case class Problem(
     tpe: String,

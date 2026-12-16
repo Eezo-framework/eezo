@@ -30,7 +30,10 @@ stops the boot and reaches no boundary at all.
 Throw one of the sealed set in `io.eezo.http`: `BadRequest(detail)`, `Unauthorized(detail)`,
 `Forbidden(detail)`, `NotFound(path)`, `MethodNotAllowed(allowed)`, `PayloadTooLarge(limit)`,
 `UnprocessableContent(detail)`, `NotImplemented(method)`. None of them carries a status. The
-request boundary picks it, and renders a problem page with the status, a title and the detail.
+request boundary picks it, and renders the status, a title and the detail as a page or as an
+`application/problem+json` document: an API route always answers with the document, and every
+other failure is the page when the caller names `text/html` in `Accept` and the document when it
+does not, with `Vary: Accept` on both.
 So a 404 is `throw NotFound(request.path)`, which is what a derived `show` does for a missing
 row. Its detail always reads `no route matches <path>`, row or route. For a 404 with your own
 wording, throw your own exception and map it in the hook below.

@@ -138,10 +138,12 @@ differs from the one that arrived. A page that only reads the session costs no `
 ## Why there is no `Response.NotFound`
 
 A 404 is reached by throwing `NotFound(request.path)`, and the request boundary turns it into
-a full problem page with the status, a title and the detail. A `Response.NotFound` constructor
-would sit one letter from that exception, return an empty body, and skip the page. If you want
-a bare 404 with no page, `Response.status(404)` says so plainly. [Failures](failures.md) covers
-the thrown set and what each boundary does with it.
+the status, a title and the detail: an `application/problem+json` document from an API route,
+and outside one a page for a caller that names `text/html` in `Accept` and the document for any
+other caller. A `Response.NotFound` constructor would sit one letter from that exception,
+return an empty body, and skip that answer. If you want a bare 404 with no body,
+`Response.status(404)` says so plainly. [Failures](failures.md) covers the thrown set and what
+each boundary does with it.
 
 ## A handler on a virtual thread
 

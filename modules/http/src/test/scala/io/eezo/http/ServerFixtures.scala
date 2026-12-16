@@ -187,6 +187,11 @@ trait ServerFixtures { self: munit.FunSuite =>
   /** A `GET` with no session cookie. */
   protected def get(port: Int, path: String): HttpResponse[String] = send(port, "GET", path, None)
 
+  protected val NamesHtml: (String, String) = "Accept" -> "text/html"
+
+  protected def getPage(port: Int, path: String): HttpResponse[String] =
+    send(port, "GET", path, None, Seq(NamesHtml))
+
   /** The session cookie a response set, read out of `Set-Cookie`. */
   protected def sessionCookie(response: HttpResponse[String]): Option[String] =
     response.headers().allValues("Set-Cookie").asScala.collectFirst {

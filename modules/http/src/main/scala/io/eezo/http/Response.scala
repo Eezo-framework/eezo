@@ -103,11 +103,11 @@ final case class Response(
   * that carry structure beyond a bare code: a page or a model for the first, a model for the
   * second, a Location for the third. A `NotFound` constructor is deliberately absent even though it
   * would round out the set: eezo's own failure statuses are reached by throwing the sealed set in
-  * `Errors.scala`, which `Boundary` catches and renders as a full RFC 9457 problem page. A
-  * `Response.NotFound` would read as the way to say 404 while returning an empty body, skipping
-  * that page entirely, and it would sit one letter from the `NotFound` exception that does produce
-  * it. Every status eezo does not give a name to, including 404 when it is reached outside that
-  * thrown path, goes through `status` instead.
+  * `Errors.scala`, which `Boundary` catches and renders as a full RFC 9457 problem, a page or an
+  * `application/problem+json` document. A `Response.NotFound` would read as the way to say 404
+  * while returning an empty body, skipping that answer entirely, and it would sit one letter from
+  * the `NotFound` exception that does produce it. Every status eezo does not give a name to,
+  * including 404 when it is reached outside that thrown path, goes through `status` instead.
   */
 object Response {
 

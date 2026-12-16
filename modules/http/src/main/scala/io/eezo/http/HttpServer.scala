@@ -275,17 +275,9 @@ private[eezo] object HttpServer {
       println(DevMarkers.line("routes", cli.RenderJson.routesJson(cli.Commands.routes(routes))))
   }
 
-  /** The page a failure is answered with, for a browser route, a refused request and a refused
-    * upgrade alike, so that a 500 out of an endpoint is logged exactly as one out of a handler is.
-    */
   private def answer(failure: Throwable, path: String, config: HttpConfig): Response =
     Boundary.toResponse(resolved(failure, path, config))
 
-  /** What a failure out of an API route's handler is answered with: the same resolution and the
-    * same log line as [[answer]], rendered for a program. A function of its own rather than a flag
-    * on `answer`, so that every other caller, the refused upgrade among them, keeps the page
-    * without having to say so.
-    */
   private def answerProgram(failure: Throwable, path: String, config: HttpConfig): Response =
     Boundary.toProblemJson(resolved(failure, path, config))
 
@@ -402,29 +394,6 @@ private[eezo] object HttpServer {
     carried.copy(session = carried.session.copy(delivered = Map.empty))
   }
 
-  /** eezo's HTTP handler: one completion site, reached unconditionally.
-    *
-    * `readRequest` has a `try` of its own because it is what throws `PayloadTooLarge` and
-    * `NotImplemented`, and a request it refuses is one there is no request to frame for, so its
-    * error page goes out in eezo's plain frame whatever the application's layout. The route and
-    * then the frame each run under a `try` that answers through the boundary; the plain frame and
-    * `Boundary.errorResponse` are total by construction, so the last answer has nothing left to
-    * throw; and `write` is the only function in eezo that touches Jetty's `Callback`. `handle`
-    * always returns `true`, because an unmatched route throws `NotFound` here rather than falling
-    * through to Jetty's own error page.
-    *
-    * The layout is handed the request with its session read, whatever the route was, so that a
-    * frame can show who is signed in on a page, an API reply or a 404 alike. Reading the cookie has
-    * no effect of its own: only `SessionCookie.write` sends one back.
-    *
-    * The session cookie is read and written here, once, on the success path of a browser route: the
-    * session the response names, or else the one the request carried into the handler, and only
-    * when it differs from what arrived. An API route neither reads nor writes it, so the route is
-    * matched before the cookie is read. Dispatch mints a CSRF token into a session that has none,
-    * so a first visit differs and writes one `Set-Cookie` even when the handler names no session. A
-    * failure that reached the boundary writes no cookie, so an error page leaves the browser's
-    * session, flash included, exactly as it was.
-    */
   private final class EezoHandler(routes: RouteTable, config: HttpConfig)
       extends JettyHandler.Abstract {
 
@@ -444,13 +413,13 @@ private[eezo] object HttpServer {
       request.setAttribute(NotedAttribute, noted)
       if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, noted)
 
+      val answerCaller = callerAnswer(request, path)
+
       // Everything up to the write runs under the request's id: the handler and a guard can read it
       // with `RequestId.current`, and the boundary's error line for a 5xx names it. A line they log
       // themselves names it only if they put it there.
       RequestId.within(id) {
-        val parsed =
-          try Right(readRequest(request, path, config.maxBodySize))
-          catch { case failure: Throwable => Left(answer(failure, path, config)) }
+        val parsed = parse(request, path, answerCaller)
         parsed.foreach(incoming => noted.method = incoming.method.toString)
 
         val reply = parsed match {
@@ -458,16 +427,8 @@ private[eezo] object HttpServer {
           case Right(incoming) =>
             val result =
               try respond(incoming, path, noted)
-              catch { case failure: Throwable => answer(failure, path, config) }
-            // A layout that throws is the application's mistake and is answered as one, and its
-            // error page is framed plainly, so that the frame cannot fail a second time.
-            try
-              framed(result)(
-                Layout.wrap(config.layout, SessionCookie.read(incoming, config.secret), _)
-              )
-            catch {
-              case failure: Throwable => framed(answer(failure, path, config))(Layout.plainly)
-            }
+              catch { case failure: Throwable => answerCaller(failure) }
+            inLayout(result, incoming, answerCaller)
         }
 
         // Every HTTP response passes here, success or failure, so this is where the frame goes on
@@ -480,6 +441,30 @@ private[eezo] object HttpServer {
       true
     }
 
+    private def callerAnswer(request: JettyRequest, path: String): Throwable => Response = {
+      val browser = Boundary.isBrowser(request.getHeaders.getValuesList("Accept").asScala.toSeq)
+      failure =>
+        (if (browser) answer(failure, path, config) else answerProgram(failure, path, config))
+          .withHeader("Vary", "Accept")
+    }
+
+    private def parse(
+        request: JettyRequest,
+        path: String,
+        answerCaller: Throwable => Response
+    ): Either[Response, Request] =
+      try Right(readRequest(request, path, config.maxBodySize))
+      catch { case failure: Throwable => Left(answerCaller(failure)) }
+
+    private def inLayout(
+        result: Response,
+        incoming: Request,
+        answerCaller: Throwable => Response
+    ): Response =
+      try
+        framed(result)(Layout.wrap(config.layout, SessionCookie.read(incoming, config.secret), _))
+      catch { case failure: Throwable => framed(answerCaller(failure))(Layout.plainly) }
+
     /** Apart from `handle` because it is the part a route's own failure escapes from: the parse
       * before it and the frame after it each answer their failures under a frame of their own. The
       * route that matched goes into `noted` before it runs.
@@ -491,12 +476,6 @@ private[eezo] object HttpServer {
       else {
         val (route, matched) = routes.matching(incoming)
         noted.route = Some(route.pattern.render)
-        // An API route is answered with the cookie left exactly as the browser holds it, when one
-        // is sent at all: no session takes part in it, so reading the cookie could only sweep a
-        // flash meant for the next page or expire a cookie the route never looked at. Its failure
-        // is answered here, inside the match, because this is the one place the server knows a
-        // program is the caller: a 404 or a 405 from matching itself was no route's, and stays
-        // the page every caller gets.
         if (route.kind.api)
           try routes.running(route, matched)
           catch { case failure: Throwable => answerProgram(failure, path, config) }

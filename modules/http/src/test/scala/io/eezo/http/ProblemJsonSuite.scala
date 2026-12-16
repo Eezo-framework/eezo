@@ -146,10 +146,10 @@ class ProblemJsonSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
-  test("the same failure on a browser route is still the HTML page, in the layout") {
+  test("the same failure on a browser route is the HTML page in the layout to a browser") {
     val failure = NotFound("/widgets/7")
     serving(failing(failure), layout = marked) { (_, port) =>
-      val response = get(port, "/page/7")
+      val response = getPage(port, "/page/7")
       assertEquals(response.statusCode(), 404)
       assertEquals(
         response.headers().allValues("Content-Type").toArray.toSeq,
@@ -160,14 +160,27 @@ class ProblemJsonSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
-  test("a failure before any API route matched stays the HTML page") {
+  test("a failure before any API route matched answers a caller with no Accept as a program") {
     serving(failing(NotFound("/x"))) { (_, port) =>
-      Seq(get(port, "/api"), send(port, "POST", "/api/7", None)).foreach { response =>
-        assert(Set(404, 405)(response.statusCode()), response.statusCode())
-        assertEquals(
-          response.headers().allValues("Content-Type").toArray.toSeq,
-          Seq("text/html; charset=utf-8")
-        )
+      val missing = get(port, "/api")
+      seen.set("/api")
+      assertProblem(missing, expected(NotFound("/api")))
+      val wrong = send(port, "POST", "/api/7", None)
+      seen.set("/api/7")
+      assertProblem(wrong, expected(MethodNotAllowed(Seq(Method.GET))))
+      assertEquals(wrong.headers().firstValue("Allow").orElse(""), "GET")
+    }
+  }
+
+  test("a failure before any API route matched is the HTML page to a browser") {
+    serving(failing(NotFound("/x"))) { (_, port) =>
+      Seq(getPage(port, "/api"), send(port, "POST", "/api/7", None, Seq(NamesHtml))).foreach {
+        response =>
+          assert(Set(404, 405)(response.statusCode()), response.statusCode())
+          assertEquals(
+            response.headers().allValues("Content-Type").toArray.toSeq,
+            Seq("text/html; charset=utf-8")
+          )
       }
     }
   }

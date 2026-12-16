@@ -336,8 +336,10 @@ _Avoid_: bug, crash, internal error, panic
 The place a failure changes shape. A boundary owns the failures it names and lets the rest travel
 on. The request boundary is last and names everything, so it answers a refusal with its status,
 offers anything else to the application's problems hook, and answers what the hook does not cover
-as a server fault. The savepoint boundary names only what its caller declares and
-gives it back as a value, so a transaction can carry on. The socket boundary answers a mounted
+as a server fault. It answers a browser, a caller that names text/html in Accept, with a page and
+a program with a problem document, and an API route always with a problem document. The
+savepoint boundary names only what its caller declares and gives it back as a value, so a
+transaction can carry on. The socket boundary answers a mounted
 page once the request is gone: a malformed frame as an error frame, a socket opened from the wrong
 origin, by the wrong user or for an unknown or taken page by closing it with a 44xx code, a defect
 as a generic error frame and a log line, a dead connection by closing.

@@ -1,16 +1,12 @@
 package io.eezo.http
 
+import java.util.Locale
+
+import scala.annotation.tailrec
+
 import io.eezo.core.html.*
 import io.eezo.core.internal.Json
 
-/** Where a thrown failure becomes a response.
-  *
-  * Status is a fact about this boundary and never a field on an exception, so the mapping is one
-  * exhaustive match over the sealed set. Extension sits in the same place: a user's own exception
-  * reaches a status through the `problems` override on `HttpApp`, tried after eezo's set and before
-  * the 500 fallback. Only the rendering knows who asked: a page for a browser, problem+json for a
-  * program on an API route.
-  */
 private[http] object Boundary {
 
   /** What a 500 says to the world when `dev` is false. */
@@ -57,13 +53,6 @@ private[http] object Boundary {
       }
   }
 
-  /** The page rendering of a `Resolution`, the one a browser route, a refused request and a refused
-    * upgrade get. No matching left to do: the headers are already decided.
-    *
-    * The `Response` is built directly rather than through `Response.Ok`, because `Ok` names a 200
-    * and an error page is never one: borrowing it and overwriting the status would make every error
-    * page inherit whatever else `Ok` ever grows.
-    */
   def toResponse(resolution: Resolution): Response =
     withHeaders(
       Response(
@@ -74,13 +63,6 @@ private[http] object Boundary {
       resolution
     )
 
-  /** The same `Resolution` as RFC 9457's `application/problem+json`, for a program on an API route.
-    *
-    * A second rendering of the one value rather than a second resolution, so the status, the
-    * redaction of a 500 and the `problems` hook are decided once for both, and an API cannot say
-    * more about a failure than the page would. The members are written through `core`'s escaping
-    * because the detail and the instance carry text a client or an exception message chose.
-    */
   def toProblemJson(resolution: Resolution): Response = {
     val problem = resolution.problem
     val members = Json.Obj(
@@ -107,11 +89,34 @@ private[http] object Boundary {
       built.withHeader(name, value)
     }
 
-  /** The page a failure becomes, the rendering a browser route, a refused request and a refused
-    * upgrade get, with the `Allow` header in the one arm that has the methods to put in it.
-    */
   def errorResponse(failure: Throwable, path: String, config: HttpConfig): Response =
     toResponse(resolve(failure, path, config))
+
+  def isBrowser(accept: Seq[String]): Boolean =
+    accept.flatMap(splitOutsideQuotes(_, ',')).exists { item =>
+      splitOutsideQuotes(item.toLowerCase(Locale.ROOT), ';').map(_.trim) match {
+        case "text/html" :: parameters => !parameters.exists(refusesRange)
+        case _                         => false
+      }
+    }
+
+  private def splitOutsideQuotes(text: String, separator: Char): List[String] = {
+    @tailrec def go(at: Int, start: Int, quoted: Boolean, parts: List[String]): List[String] =
+      if (at >= text.length) (text.substring(start) :: parts).reverse
+      else if (quoted) go(at + quotedStep(text.charAt(at)), start, text.charAt(at) != '"', parts)
+      else if (text.charAt(at) == separator)
+        go(at + 1, at + 1, quoted, text.substring(start, at) :: parts)
+      else go(at + 1, start, text.charAt(at) == '"', parts)
+    go(0, 0, quoted = false, Nil)
+  }
+
+  private def quotedStep(char: Char): Int = if (char == '\\') 2 else 1
+
+  private def refusesRange(parameter: String): Boolean =
+    parameter.split('=') match {
+      case Array(name, value) if name.trim == "q" => value.trim.toDoubleOption.contains(0.0)
+      case _                                      => false
+    }
 
   /** A stack trace is worth a log at ERROR when the server is at fault. A 4xx is a client mistake,
     * and logging it at ERROR is how log noise starts.

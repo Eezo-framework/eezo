@@ -182,7 +182,7 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
 
   test("an unmatched path is eezo's own 404 page, not Jetty's") {
     serving(hello) { (_, port) =>
-      val response = get(port, "/nope")
+      val response = getPage(port, "/nope")
       assertEquals(response.statusCode(), 404)
       assert(clue(response.body()).contains("404 Not Found"))
       assert(clue(response.body()).contains("/nope"))
@@ -264,7 +264,7 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     serving(routes) { (_, port) =>
       // `%FF` and `%C3` are well formed escapes, but the bytes they name are not UTF-8.
       for (query <- Seq("q=%", "q=%zz", "%=1", "q=%FF", "q=%C3")) {
-        val reply = rawGet(port, s"/search?$query")
+        val reply = rawGet(port, s"/search?$query", Seq("Accept: text/html"))
         assert(clue(reply).startsWith("HTTP/1.1 400 "), clue(query))
         assert(
           reply.contains("<p>the query string is not valid percent encoded UTF-8</p>"),
@@ -275,7 +275,7 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
       for (
         body <- Seq("name=%", "name=50%", "%zz=1", "name=%FF", "name=%C3", "name=a%C3b", "%C3%28=1")
       ) {
-        val response = submit(port, "/widgets", handed(), body)
+        val response = submit(port, "/widgets", handed(), body, Seq(NamesHtml))
         assertEquals(response.statusCode(), 400, clue(body))
         assert(
           clue(response.body()).contains(
@@ -387,7 +387,7 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
 
   test("the dev server's own 404 page carries the reload client too") {
     serving(hello, dev = true) { (_, port) =>
-      val response = get(port, "/nope")
+      val response = getPage(port, "/nope")
       assertEquals(response.statusCode(), 404)
       assert(clue(response.body()).contains("<script>"))
     }
@@ -403,12 +403,13 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     * target the JDK's client refuses to send, such as a query string with a malformed percent
     * escape.
     */
-  private def rawGet(port: Int, target: String): String = {
+  private def rawGet(port: Int, target: String, headers: Seq[String] = Nil): String = {
     val socket = new java.net.Socket(Loopback, port)
     try {
       socket.setSoTimeout(5000)
       socket.getOutputStream.write(
-        s"GET $target HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        (s"GET $target HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" +
+          headers.map(_ + "\r\n").mkString + "\r\n")
           .getBytes(StandardCharsets.US_ASCII)
       )
       new String(socket.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
