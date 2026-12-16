@@ -179,6 +179,8 @@ header are the boundary's, which a test through `dispatch` never reaches.
 
 ## What is not here
 
-No `Content-Type` is checked on the way in and no `Accept` is negotiated on the way out: an API
-route reads JSON and answers JSON. There is no pagination, no filtering, no `PATCH` and no bulk
-route. A browser page posting JSON with its session cookie is not an API route.
+No `Content-Type` is checked on the way in and an API route reads no `Accept`: it reads JSON
+and answers JSON, its failures included. A path no route matches is answered as
+`application/problem+json` too, unless the caller names `text/html` in `Accept`. There is no
+pagination, no filtering, no `PATCH` and no bulk route. A browser page posting JSON with its
+session cookie is not an API route.
