@@ -554,6 +554,33 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     finally AccessLogSuite.logger.setLevel(before)
   }
 
+  test("a request that arrived with the log off logs no line, though the log turns on meanwhile") {
+    val before  = AccessLogSuite.logger.getLevel
+    val turnsOn = RouteTable(
+      Seq(
+        Route.Http(
+          Method.GET,
+          PathPattern.parse("/late"),
+          _ => {
+            AccessLogSuite.logger.setLevel(before)
+            text("late")
+          }
+        )
+      )
+    )
+    AccessLogSuite.logger.setLevel(Level.OFF)
+    try
+      logging { log =>
+        serving(turnsOn) { (_, port) =>
+          val answered = followedUp(port, "/late", "arrived-silenced")
+          assert(answered.startsWith("HTTP/1.1 200 "), clue(answered))
+          assertEquals(AccessLogSuite.logger.getLevel, before)
+          log.absent("arrived-silenced")
+        }
+      }
+    finally AccessLogSuite.logger.setLevel(before)
+  }
+
   test("the duration runs from the request's arrival, so headers that come in slowly count") {
     logging { log =>
       serving(echo) { (_, port) =>

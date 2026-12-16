@@ -152,6 +152,10 @@ class BoundarySuite extends munit.FunSuite {
     assert(!Boundary.isBrowser(Seq(";;text/html")))
   }
 
+  test("an escaped quote does not close the quoted string, so the quote after it does") {
+    assert(Boundary.isBrowser(Seq("application/json;ext=\"a\\\"\",text/html")))
+  }
+
   test("a comma or a semicolon inside a quoted parameter value separates nothing") {
     assert(!Boundary.isBrowser(Seq("application/json;ext=\"a,text/html;b\"")))
     assert(!Boundary.isBrowser(Seq("application/json;ext=\"a\\\",text/html\"")))
