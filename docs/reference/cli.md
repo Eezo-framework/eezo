@@ -15,7 +15,7 @@ forwards to the application's own `main`. Standing in a module, that is
 `eezo db status` and `sbt "run db status"` are the same code path, and so is the sbt task
 `eezoStatus`. A module directory is a valid place to stand: the launcher walks up to the build
 root, selects the project that contains that directory, and runs sbt from the build root. At a
-build root with several projects, name one with `--project` unless the root project itself enables EezoPlugin. If the launcher cannot read a project declaration, `--project` passes the id through to sbt.
+build root with several projects, name one with `--project` unless the root project itself enables EezoPlugin. An id the launcher does not list is passed through to sbt, which refuses an id that does not exist.
 
 The application's `main` is inherited from its entry trait. Each layer adds its commands: the
 http layer's two at the top level, and the database layer's eight under one namespace, `db`, so

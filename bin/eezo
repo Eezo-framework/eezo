@@ -376,10 +376,13 @@ eezo_project_records() { # build.sbt [project/*.scala ...]
 }
 
 # id<TAB>absolute-base<TAB>plugin per line. Return 2 for a computed declaration so
-# that an explicit id can still be left to sbt.
+# that an explicit id can still be left to sbt. A bare enablePlugins(EezoPlugin) in
+# build.sbt applies to the root project even when that project is declared, so the
+# declared root is marked eezo. Otherwise the implicit root takes the build
+# directory's name, which is the id sbt uses.
 eezo_projects_of() { # <root>
-  local root="$1" f records kind id rel base implicit=0 root_declared=0
-  local -a files=("$root/build.sbt")
+  local root="$1" f records kind id rel base implicit=0 root_declared=0 i
+  local -a files=("$root/build.sbt") ids=() bases=() kinds=()
   for f in "$root/project"/*.scala; do
     [ -f "$f" ] && files+=("$f")
   done
@@ -390,12 +393,27 @@ eezo_projects_of() { # <root>
       eezo|plain)
         base="$(eezo_under "$root" "$rel")" || return 1
         [ "$base" != "$root" ] || root_declared=1
-        printf '%s\t%s\t%s\n' "$id" "$base" "$kind"
+        ids+=("$id")
+        bases+=("$base")
+        kinds+=("$kind")
         ;;
     esac
   done <<< "$records"
-  if [ "$implicit" -eq 1 ] && [ "$root_declared" -eq 0 ]; then
-    printf 'root\t%s\timplicit\n' "$root"
+  if [ "$implicit" -eq 1 ] && [ "$root_declared" -eq 1 ]; then
+    for i in "${!bases[@]}"; do
+      if [ "${bases[$i]}" = "$root" ]; then
+        kinds[$i]=eezo
+      fi
+    done
+  elif [ "$implicit" -eq 1 ]; then
+    ids+=("$(basename "$root")")
+    bases+=("$root")
+    kinds+=(implicit)
+  fi
+  if [ "${#ids[@]}" -gt 0 ]; then
+    for i in "${!ids[@]}"; do
+      printf '%s\t%s\t%s\n' "${ids[$i]}" "${bases[$i]}" "${kinds[$i]}"
+    done
   fi
 }
 
@@ -426,11 +444,6 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
     enableds+=("$enabled")
   done
   if [ -n "$explicit" ]; then
-    # A scaffold with no declared modules also accepts the usual build-directory id.
-    if [ "${#ids[@]}" -eq 1 ] && [ "${enableds[0]}" = implicit ] && [ "$explicit" = "$(basename "$root")" ]; then
-      printf '\n'
-      return 0
-    fi
     for i in "${!ids[@]}"; do
       if [ "${ids[$i]}" = "$explicit" ]; then
         if [ "${enableds[$i]}" = implicit ]; then printf '\n'; return 0; fi
@@ -438,16 +451,15 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
         return 0
       fi
     done
-    if [ "${#ids[@]}" -eq 0 ]; then
-      if [ "$explicit" = "$(basename "$root")" ]; then
-        printf '\n'
-        return 0
-      fi
-      echo "eezo: unknown project '$explicit'. The only project is $(basename "$root")." >&2
-      return 1
+    # The list can be partial: another .sbt file, a computed Project, or a form the reader
+    # does not know. An id that is not listed is left to sbt, which refuses one that does
+    # not exist. A build with no declared project still accepts its directory name.
+    if [ "${#ids[@]}" -eq 0 ] && [ "$explicit" = "$(basename "$root")" ]; then
+      printf '\n'
+      return 0
     fi
-    echo "eezo: unknown project '$explicit'. Projects: $(eezo_join "${ids[@]}"). Pass --project <id>." >&2
-    return 1
+    printf '%s\n' "$explicit"
+    return 0
   fi
   for i in "${!ids[@]}"; do
     if eezo_is_prefix "${bases[$i]}" "$cwd"; then
@@ -461,7 +473,7 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
     fi
   done
   # Nested modules win over a project at the build root. A root project is selectable in a
-  # multi-project build only when its declaration explicitly enables EezoPlugin.
+  # multi-project build when it enables EezoPlugin, including a bare enablePlugins in build.sbt.
   if [ -n "$best" ] && { [ "${#ids[@]}" -eq 1 ] || [ "$bestbase" != "$root" ] || [ "$bestenabled" = eezo ] || [ "$bestenabled" = implicit ]; }; then
     if [ "$bestenabled" = implicit ]; then printf '\n'; return 0; fi
     printf '%s\n' "$best"
