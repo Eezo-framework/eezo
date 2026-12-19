@@ -85,6 +85,8 @@ object RenderJson {
 
   def migrate(r: MigrateResult): String = {
     val fields = r match {
+      case MigrateResult.Unopened =>
+        List("outcome" -> Json.Str("upToDate"), "drift" -> changes(Nil))
       case MigrateResult.Tampered(problems) =>
         List(
           "outcome"  -> Json.Str("tampered"),

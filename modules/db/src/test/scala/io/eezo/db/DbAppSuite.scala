@@ -3,10 +3,14 @@ package io.eezo.db
 import io.eezo.core.support.Captured.captured
 import io.eezo.db.Scopes.read
 import io.eezo.db.cli.Commands
-import io.eezo.db.engine.Installed
+import io.eezo.db.engine.{ConnectionUnavailable, Database, Installed}
+import io.eezo.db.migrate.Decision
 import io.eezo.db.support.{Library, Pg, PgSuite}
 
+import java.net.ServerSocket
+import java.nio.file.{Files, Path}
 import java.sql.Connection
+import java.time.Duration
 
 /** The database layer's entry trait: what `sbt "run <command>"` answers on an application that has
   * only this layer, against the same testcontainers Postgres `db`'s suites use.
@@ -36,6 +40,41 @@ class DbAppSuite extends PgSuite {
   }
 
   private def installed: Boolean = Installed.installed
+
+  private class Migrating(
+      model: Schema,
+      home: Path,
+      url: String = s"jdbc:postgresql://127.0.0.1:$deadPort/none",
+      timeout: Duration = Duration.ofSeconds(5),
+      target: String = pgSchema
+  ) extends DbApp {
+    var built = false
+
+    override def schema: Schema                   = model
+    override private[db] def dbDir: Path          = home
+    override def databaseSchema: String           = target
+    override def databaseUrl: String              = url
+    override def databaseUser: String             = Pg.username
+    override def databasePassword: String         = Pg.password
+    override def databaseAcquireTimeout: Duration = timeout
+    override def boot(): Unit                     = ()
+
+    override protected def database: Database = {
+      built = true
+      super.database
+    }
+  }
+
+  private def deadPort: Int = {
+    val socket = new ServerSocket(0)
+    try socket.getLocalPort
+    finally socket.close()
+  }
+
+  private def emptyHome(): Path = Files.createTempDirectory("eezo-dbapp-home")
+
+  private val unopened =
+    "no migrations and no tables in the model: nothing to do, the database was not opened\n"
 
   /** An application that names its Postgres schema and nothing else: no `databaseInit`, so whatever
     * puts its tables in that schema is the framework's doing. The schema is one that does not exist
@@ -151,6 +190,33 @@ class DbAppSuite extends PgSuite {
     assert(!installed)
   }
 
+  test("db reset rebuilds the tables from the model and db drop removes them") {
+    val name = pgSchema + "_whole"
+    inFreshSchema(name) {
+      val app = new Named(name)
+
+      val (reset, resetOut, _) = captured(app.run(List("db", "reset")))
+      assertEquals(reset, 0)
+      assertEquals(resetOut.trim, "reset ✓")
+      assertEquals(schemasHolding("author"), Set(name))
+      assertEquals(captured(app.run(List("db", "status")))._1, 0)
+
+      val (again, json, _) = captured(app.run(List("db", "reset", "--json")))
+      assertEquals(again, 0)
+      assert(json.contains("\"command\": \"reset\""), json)
+
+      val (drop, dropOut, _) = captured(app.run(List("db", "drop")))
+      assertEquals(drop, 0)
+      assertEquals(dropOut.trim, "dropped ✓")
+      assertEquals(schemasHolding("author"), Set.empty[String])
+
+      val (empty, dropJson, _) = captured(app.run(List("db", "drop", "--json")))
+      assertEquals(empty, 0)
+      assert(dropJson.contains("\"command\": \"drop\""), dropJson)
+      assert(!installed)
+    }
+  }
+
   test("the bare spellings still answer, for release commands written before the db namespace") {
     val app            = new Job
     val (code, out, _) = captured(app.run(List("status")))
@@ -180,7 +246,7 @@ class DbAppSuite extends PgSuite {
   }
 
   test("db freeze without a name is a SchemaError: exit 1, on stderr, JSON under --json") {
-    val app              = new Job
+    val app              = new Migrating(Library, emptyHome())
     val (code, out, err) = captured(app.run(List("db", "freeze")))
     assertEquals(code, 1)
     assertEquals(out, "")
@@ -188,6 +254,66 @@ class DbAppSuite extends PgSuite {
 
     val (_, _, jsonErr) = captured(app.run(List("db", "freeze", "--json")))
     assert(jsonErr.contains("\"error\": \"freeze needs a name"), jsonErr)
+  }
+
+  test("db freeze joins the words that are not flags into the name of the migration") {
+    val home             = emptyHome()
+    val app              = new Migrating(Library, home)
+    val (code, out, err) = captured(app.run(List("db", "freeze", "add", "isbn", "--accept-all")))
+    assertEquals(code, 0, err)
+    assert(Files.exists(home.resolve("migrations").resolve("0001_add_isbn.sql")), out)
+  }
+
+  test("db sync --apply is exit 1 on a destructive change, and --force applies it") {
+    val name = pgSchema + "_forced"
+    inFreshSchema(name) {
+      val app = new Named(name)
+      assertEquals(captured(app.run(List("db", "sync", "--apply")))._1, 0)
+      exec(s"""alter table "$name"."author" add column extra text""")
+
+      assertEquals(captured(app.run(List("db", "sync", "--apply")))._1, 1)
+      assertEquals(captured(app.run(List("db", "status")))._1, 1)
+
+      assertEquals(captured(app.run(List("db", "sync", "--apply", "--force")))._1, 0)
+      assertEquals(captured(app.run(List("db", "status")))._1, 0)
+    }
+  }
+
+  test("db migrate lists without --apply, applies with it, and is exit 1 on drift after") {
+    val name = pgSchema + "_migrated"
+    val home = emptyHome()
+    assert(Commands.freeze(Library, "init", _ => Decision.Accept, home).migration.isDefined)
+    inFreshSchema(name) {
+      val app = new Migrating(Library, home, url = Pg.jdbcUrl, target = name)
+
+      val (listed, out, err) = captured(app.run(List("db", "migrate")))
+      assertEquals(listed, 0, err)
+      assert(out.endsWith("--apply to execute\n"), out)
+      assertEquals(schemasHolding("author"), Set.empty[String])
+
+      val (applied, appliedOut, appliedErr) = captured(app.run(List("db", "migrate", "--apply")))
+      assertEquals(applied, 0, appliedErr)
+      assert(appliedOut.contains("applied ✓"), appliedOut)
+      assertEquals(schemasHolding("author"), Set(name))
+
+      exec(s"""alter table "$name"."author" add column extra text""")
+      val (drifted, driftOut, _) = captured(app.run(List("db", "migrate")))
+      assertEquals(drifted, 1)
+      assert(driftOut.contains("database does not match model"), driftOut)
+    }
+  }
+
+  test("db ddl closes each statement with a semicolon, and is one JSON object under --json") {
+    val app             = new Migrating(Library, emptyHome())
+    val (code, text, _) = captured(app.run(List("db", "ddl")))
+    assertEquals(code, 0)
+    assert(text.linesIterator.nonEmpty)
+    assert(!text.contains("\"command\""), text)
+    assert(text.trim.endsWith(";"), text)
+
+    val (jsonCode, json, _) = captured(app.run(List("db", "ddl", "--json")))
+    assertEquals(jsonCode, 0)
+    assert(json.contains("\"command\": \"ddl\""), json)
   }
 
   test("db ddl and db dump answer from the model alone") {
@@ -226,5 +352,84 @@ class DbAppSuite extends PgSuite {
     assert(note > help, out)
     assert(!out.contains("routes"), out)
     assert(!lines.exists(_.trim.startsWith("dev")), out)
+  }
+
+  test("db migrate --apply on an empty model with no migration exits 0 and opens no database") {
+    val app              = new Migrating(Schema.empty, emptyHome())
+    val started          = System.nanoTime()
+    val (code, out, err) = captured(app.run(List("db", "migrate", "--apply")))
+    val elapsed          = Duration.ofNanos(System.nanoTime() - started)
+    assertEquals(code, 0, err)
+    assert(!app.built, "a Database was built")
+    assert(elapsed.compareTo(app.databaseAcquireTimeout) < 0, s"took $elapsed")
+    assertEquals(out, unopened)
+  }
+
+  test(
+    "db migrate without --apply on an empty model with no migration exits 0, database unopened"
+  ) {
+    val app              = new Migrating(Schema.empty, emptyHome())
+    val (code, out, err) = captured(app.run(List("db", "migrate")))
+    assertEquals(code, 0, err)
+    assertEquals(out, unopened)
+    assert(!app.built, "a Database was built")
+  }
+
+  test("the bare migrate --apply of an older release command takes the same short path") {
+    val app              = new Migrating(Schema.empty, emptyHome())
+    val (code, out, err) = captured(app.run(List("migrate", "--apply")))
+    assertEquals(code, 0, err)
+    assertEquals(out, unopened)
+    assert(!app.built, "a Database was built")
+  }
+
+  test("db migrate --json with nothing to migrate answers upToDate with no drift") {
+    val app              = new Migrating(Schema.empty, emptyHome())
+    val (code, out, err) = captured(app.run(List("db", "migrate", "--apply", "--json")))
+    assertEquals(code, 0, err)
+    assertEquals(
+      out,
+      """{
+        |  "command": "migrate",
+        |  "outcome": "upToDate",
+        |  "drift": []
+        |}
+        |""".stripMargin
+    )
+    assert(!app.built, "a Database was built")
+  }
+
+  test("a model with tables and no migration still opens the database, and fails without one") {
+    val app = new Migrating(Library, emptyHome(), timeout = Duration.ofSeconds(1))
+    intercept[ConnectionUnavailable](captured(app.run(List("db", "migrate", "--apply"))))
+    assert(app.built, "no Database was built")
+  }
+
+  test("a migration file opens the database even when the model is empty") {
+    val home = emptyHome()
+    assert(Commands.freeze(Library, "init", _ => Decision.Accept, home).migration.isDefined)
+    val app              = new Migrating(Schema.empty, home, url = Pg.jdbcUrl)
+    val (code, out, err) = captured(app.run(List("db", "migrate")))
+    assertEquals(code, 0, err)
+    assert(out.contains("0001_init.sql"), out)
+    assert(out.endsWith("--apply to execute\n"), out)
+    assert(app.built, "no Database was built")
+  }
+
+  test("db dump --json of a model with no table prints the tables key the deploy launcher reads") {
+    val (code, out, err) =
+      captured(new Migrating(Schema.empty, emptyHome()).run(List("db", "dump", "--json")))
+    assertEquals(code, 0, err)
+    assertEquals(
+      out,
+      """{
+        |  "command": "dump",
+        |  "schema": {
+        |    "version": 1,
+        |    "tables": []
+        |  }
+        |}
+        |""".stripMargin
+    )
   }
 }

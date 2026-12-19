@@ -24,6 +24,24 @@ fly postgres attach myapp-db --app <your-app>
 
 `attach` sets `DATABASE_URL` on the app. Then `eezo deploy` again.
 
+An application with no migration and no table in its model needs no database. The deploy asks
+for no database secret, and on Fly the release command finds nothing to migrate and exits 0
+without opening a database.
+
+An application whose model has tables but has no frozen migration stops before the build:
+
+```
+✗ deployment cannot continue: the model has tables, but no migration is frozen.
+
+The release command `db migrate --apply` creates tables only from frozen migrations.
+Freeze the first one, commit it, then deploy again:
+
+    eezo db freeze <name>
+```
+
+Once the migration is frozen, the application has migrations, and the next deploy asks for the
+database secret as above.
+
 The deploy also stops when `eezo config` lists a required variable that is in neither
 `fly secrets` nor the `[env]` table of `fly.toml`, or a redacted variable that is in `[env]`. It
 names each one and where it may go.

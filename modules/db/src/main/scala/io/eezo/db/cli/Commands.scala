@@ -104,6 +104,12 @@ object Commands {
     }
   }
 
+  /** Whether `migrate` has nothing to do before any database is asked: no migration file in `dir`
+    * and no table in the model. When it holds, `MigrateResult.Unopened` is the answer.
+    */
+  def nothingToMigrate(schema: Schema, dir: Path): Boolean =
+    Freeze.existing(dir).isEmpty && schema.snapshot.tables.isEmpty
+
   /** Pending migrations listed, applied when `apply`, and the database verified against the model
     * once the ledger is settled.
     */

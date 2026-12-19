@@ -68,4 +68,28 @@ class RenderJsonSuite extends FunSuite {
       RenderJson.migrate(MigrateResult.Tampered(List("bad"))).contains("\"outcome\": \"tampered\"")
     )
   }
+
+  test("migrate with nothing to migrate is upToDate with an empty drift") {
+    val json = RenderJson.migrate(MigrateResult.Unopened)
+    assert(json.contains("\"outcome\": \"upToDate\""))
+    assert(json.contains("\"drift\": []"))
+  }
+
+  test("each migrate outcome names its own list") {
+    val file = PendingMigration(1, "0001_a.sql", List("create"))
+    assert(RenderJson.migrate(MigrateResult.Tampered(List("bad"))).contains("\"problems\":"))
+    assert(RenderJson.migrate(MigrateResult.UpToDate(List(drop))).contains("\"drift\":"))
+    assert(RenderJson.migrate(MigrateResult.Pending(List(file))).contains("\"pending\":"))
+  }
+
+  test("migrate applied carries the files and the drift") {
+    val json = RenderJson.migrate(
+      MigrateResult.Applied(List(PendingMigration(1, "0001_a.sql", List("create"))), List(drop))
+    )
+    assert(json.contains("\"outcome\": \"applied\""))
+    assert(json.contains("\"file\": \"0001_a.sql\""))
+    assert(json.contains("\"applied\":"))
+    assert(json.contains("\"drift\":"))
+    assert(json.contains("\"describe\""))
+  }
 }

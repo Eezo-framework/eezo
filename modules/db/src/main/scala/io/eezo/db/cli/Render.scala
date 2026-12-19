@@ -57,6 +57,8 @@ object Render {
   }
 
   def migrate(r: MigrateResult): String = r match {
+    case MigrateResult.Unopened =>
+      "no migrations and no tables in the model: nothing to do, the database was not opened"
     case MigrateResult.Tampered(problems) =>
       val listed = problems.map(p => s"  ✗ $p").mkString("\n")
       s"$listed\nmigration integrity check failed.\n" +

@@ -5,9 +5,10 @@ import io.eezo.core.Dispatch.Usage
 import io.eezo.db.Scopes.{read, transact}
 import io.eezo.db.cli.{Commands, MigrateResult, Render, RenderJson}
 import io.eezo.db.engine.Installed
-import io.eezo.db.migrate.Decision
+import io.eezo.db.migrate.{Decision, Freeze}
 import io.eezo.db.schema.Change
 
+import java.nio.file.Path
 import scala.annotation.retainsCap
 import scala.caps.unsafe.unsafeAssumePure
 import scala.io.StdIn
@@ -34,12 +35,14 @@ import scala.io.StdIn
   * job is sbt's own `~run`.
   *
   * A `Database` is installed only around what needs one. `ddl`, `dump`, `freeze` and `help` never
-  * touch it, so they work with the database down; the program and the other commands get one for
-  * their whole duration. Installing never waits on the network: the pool starts empty
-  * (`initializationFailTimeout` negative), so `Database.connect` returns at once and the pool fills
-  * in the background. It is deliberately not eager, as Phoenix is not: with Postgres down, `dev`
-  * keeps serving every page that needs no database, and `sbt run` fails on the first query that
-  * needs Postgres, after the acquire timeout, rather than refusing to start.
+  * touch it, so they work with the database down. `migrate` does not touch it either when there is
+  * nothing to migrate, no migration file and no table in the model: it exits 0 and says the
+  * database was not opened. The program and the other commands get one for their whole duration.
+  * Installing never waits on the network: the pool starts empty (`initializationFailTimeout`
+  * negative), so `Database.connect` returns at once and the pool fills in the background. It is
+  * deliberately not eager, as Phoenix is not: with Postgres down, `dev` keeps serving every page
+  * that needs no database, and `sbt run` fails on the first query that needs Postgres, after the
+  * acquire timeout, rather than refusing to start.
   *
   * The program is the one exception to starting regardless: when the build names a Config class,
   * `ConfigApp` reads it before [[withDatabase]], and a refused read exits 1 with no `Database`
@@ -57,6 +60,8 @@ trait DbApp extends ConfigApp with DbInit {
     * which is to serve.
     */
   def boot(): Unit
+
+  private[db] def dbDir: Path = Freeze.defaultDbDir
 
   /** The lifecycle, scoped to one command: built, installed, closed. Final, and protected rather
     * than private so the umbrella can wrap the dev server in it.
@@ -99,55 +104,27 @@ trait DbApp extends ConfigApp with DbInit {
     }
   }
 
-  /** The eight schema commands, spelled without the namespace. The patterns are the one list of
-    * what this layer answers; `isDefinedAt` over them runs no body.
-    */
-  private def schemaArms: PartialFunction[List[String], Int] @retainsCap = {
-    // Read once, outside every closure below. `read` and `transact` take a pure body under capture
-    // checking, and a closure over `this` is not pure, while these two values are. The same lines
-    // compiled on `main` because they lived in the umbrella, which is not capture checked.
+  private def schemaArms: PartialFunction[List[String], Int] @retainsCap =
+    diffArms.orElse(wholeArms)
+
+  private def diffArms: PartialFunction[List[String], Int] @retainsCap = {
+    val model = schema
+    val live  = databaseSchema
+    val dir   = dbDir
+
+    {
+      case "status" :: flags  => statusCommand(flags, model, live)
+      case "sync" :: flags    => syncCommand(flags, model, live)
+      case "freeze" :: rest   => freezeCommand(rest, model, dir)
+      case "migrate" :: flags => migrateCommand(flags, model, live, dir)
+    }
+  }
+
+  private def wholeArms: PartialFunction[List[String], Int] @retainsCap = {
     val model = schema
     val live  = databaseSchema
 
     {
-      case "status" :: flags =>
-        val result = withDatabase(read { Commands.status(model, live) })
-        emit(flags)(RenderJson.status(result), Render.status(result))
-        if (result.inSync) 0 else 1
-
-      case "sync" :: flags =>
-        val apply  = flags.contains("--apply")
-        val force  = flags.contains("--force")
-        val result = withDatabase(transact { Commands.sync(model, apply, force, live) })
-        emit(flags)(
-          RenderJson.sync(result, applyRequested = apply),
-          Render.sync(result, applyRequested = apply)
-        )
-        if (apply && !result.applied && result.changes.nonEmpty) 1 else 0
-
-      case "freeze" :: rest =>
-        // Everything that is not a flag is the name, joined: `run freeze add isbn to book` names
-        // the migration "add isbn to book" without the caller having to fight sbt's
-        // space splitting argument parser with quotes.
-        val name = rest.filterNot(_.startsWith("--")).mkString(" ")
-        if (name.isEmpty) throw SchemaError("freeze needs a name: eezo db freeze add isbn to book")
-        val result = Commands.freeze(schema, name, freezePolicy(rest))
-        emit(rest)(RenderJson.freeze(result), Render.freeze(result))
-        0
-
-      case "migrate" :: flags =>
-        val apply  = flags.contains("--apply")
-        val result = withDatabase(transact {
-          Commands.migrate(model, apply, dbSchema = live)
-        })
-        emit(flags)(RenderJson.migrate(result), Render.migrate(result))
-        result match {
-          case MigrateResult.Tampered(_)       => 1
-          case MigrateResult.UpToDate(drift)   => if (drift.isEmpty) 0 else 1
-          case MigrateResult.Applied(_, drift) => if (drift.isEmpty) 0 else 1
-          case MigrateResult.Pending(_)        => 0
-        }
-
       case "reset" :: flags =>
         val result = withDatabase(transact { Commands.reset(model, live) })
         emit(flags)(RenderJson.reset(result), "reset ✓")
@@ -159,17 +136,52 @@ trait DbApp extends ConfigApp with DbInit {
         0
 
       case "dump" :: flags =>
-        emit(flags)(RenderJson.dump(schema.snapshot), Commands.dump(schema))
+        emit(flags)(RenderJson.dump(model.snapshot), Commands.dump(model))
         0
 
-      case "ddl" :: flags =>
-        // As text, one statement per line, each closed with its semicolon: the output is pasteable
-        // into psql as it stands.
-        val statements = Commands.ddl(schema)
-        if (json(flags)) println(RenderJson.ddl(statements))
-        else statements.foreach(s => println(s + ";"))
-        0
+      case "ddl" :: flags => ddlCommand(flags, model)
     }
+  }
+
+  private def statusCommand(flags: List[String], model: Schema, live: String): Int = {
+    val result = withDatabase(read { Commands.status(model, live) })
+    emit(flags)(RenderJson.status(result), Render.status(result))
+    if (result.inSync) 0 else 1
+  }
+
+  private def syncCommand(flags: List[String], model: Schema, live: String): Int = {
+    val apply  = flags.contains("--apply")
+    val force  = flags.contains("--force")
+    val result = withDatabase(transact { Commands.sync(model, apply, force, live) })
+    emit(flags)(
+      RenderJson.sync(result, applyRequested = apply),
+      Render.sync(result, applyRequested = apply)
+    )
+    if (apply && !result.applied && result.changes.nonEmpty) 1 else 0
+  }
+
+  private def freezeCommand(rest: List[String], model: Schema, dir: Path): Int = {
+    val name = rest.filterNot(_.startsWith("--")).mkString(" ")
+    if (name.isEmpty) throw SchemaError("freeze needs a name: eezo db freeze add isbn to book")
+    val result = Commands.freeze(model, name, freezePolicy(rest), dir)
+    emit(rest)(RenderJson.freeze(result), Render.freeze(result))
+    0
+  }
+
+  private def migrateCommand(flags: List[String], model: Schema, live: String, dir: Path): Int = {
+    val apply  = flags.contains("--apply")
+    val result =
+      if (Commands.nothingToMigrate(model, dir)) MigrateResult.Unopened
+      else withDatabase(transact { Commands.migrate(model, apply, dir, live) })
+    emit(flags)(RenderJson.migrate(result), Render.migrate(result))
+    if (result.failed) 1 else 0
+  }
+
+  private def ddlCommand(flags: List[String], model: Schema): Int = {
+    val statements = Commands.ddl(model)
+    if (json(flags)) println(RenderJson.ddl(statements))
+    else statements.foreach(s => println(s + ";"))
+    0
   }
 
   /** The namespace's rows, spelled as `db help` prints them; [[usage]] prefixes each with `db` for

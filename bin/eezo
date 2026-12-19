@@ -658,6 +658,33 @@ config_preflight() {
   return 0
 }
 
+has_migrations() {
+  [ -d db/migrations ] && [ -n "$(ls db/migrations 2> /dev/null)" ]
+}
+
+model_preflight() {
+  local code=0 tables=""
+  run_captured "reading the model" sbt_cmd "run db dump --json" || code=$?
+  if [ "$code" -eq 0 ] && grep -q '"tables"' "$CAPTURED_OUT" &&
+    ! grep -q '"tables": \[\]' "$CAPTURED_OUT"; then
+    tables="yes"
+  fi
+  rm -f "$CAPTURED_OUT" "$CAPTURED_ERR"
+  CAPTURED_OUT=""
+  CAPTURED_ERR=""
+  [ -z "$tables" ] || {
+    cat >&2 <<'MSG'
+✗ deployment cannot continue: the model has tables, but no migration is frozen.
+
+The release command `db migrate --apply` creates tables only from frozen migrations.
+Freeze the first one, commit it, then deploy again:
+
+    eezo db freeze <name>
+MSG
+    exit 1
+  }
+}
+
 deploy() {
   local target="fly" app=""
   while [ $# -gt 0 ]; do
@@ -707,7 +734,7 @@ deploy() {
 
   # The database secret preflight: an app with migrations will run `db migrate --apply` on
   # deploy, which needs a database. Names only — secret values never reach this machine.
-  if [ -d db/migrations ] && [ -n "$(ls db/migrations 2> /dev/null)" ]; then
+  if has_migrations; then
     if ! "$FLY" secrets list 2> /dev/null | grep -qE '(DATABASE_URL|EEZO_DB_URL)'; then
       cat >&2 <<'MSG'
 ✗ deployment cannot continue: no database secret is set.
@@ -724,6 +751,9 @@ MSG
   fi
 
   config_preflight
+  if ! has_migrations; then
+    model_preflight
+  fi
 
   # The stage directory is asked of sbt, not assumed: the plugin of the project decides where it
   # is. `print eezoStage` runs the task and writes its value, the directory, as the last line of
@@ -754,8 +784,8 @@ MSG
     {
       echo
       echo "✗ deployment failed; the previously deployed version, if any, is still serving."
-      echo "  A migration failure stops the deploy before traffic switches. See the output"
-      echo "  above, or: fly logs"
+      echo "  See the output above (the release command, the image build or the health check),"
+      echo "  or: fly logs"
     } >&2
     exit 1
   }

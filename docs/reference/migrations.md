@@ -168,10 +168,15 @@ wrote db/migrations/0001_initial_schema.sql
 
 | outcome | text | exit |
 |---|---|---|
+| nothing to migrate: no migration file and no table in the model | `no migrations and no tables in the model: nothing to do, the database was not opened` | 0 |
 | pending, no `--apply` | the files, then `--apply to execute` | 0 |
 | applied | the files, `applied ✓`, then the verification | 0, or 1 when drift remains |
 | nothing pending | `no pending migrations`, then the verification | 0, or 1 when drift remains |
 | tampered | each problem, then `migration integrity check failed.` | 1 |
+
+The first row opens no database, with or without `--apply`, so it answers with no database
+secret and with Postgres down; it does not compare anything, so a stray table or a changed ledger
+in that database goes unseen. Its JSON form is the `upToDate` outcome with an empty `drift`.
 
 The verification line is `database matches model ✓`, or the remaining changes and
 `database does not match model (N difference(s))`. The JSON form:

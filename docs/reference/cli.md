@@ -32,7 +32,7 @@ build names a Config class.
 | `db status [--json]` | database layer | a database | the model against the live database |
 | `db sync [--apply] [--force] [--json]` | database layer | a database | the diff, applied directly with `--apply` |
 | `db freeze <name...> [--accept-all\|--skip-destructive] [--json]` | database layer | | writes a migration from the snapshot diff |
-| `db migrate [--apply] [--json]` | database layer | a database | lists pending migrations, applies them, verifies |
+| `db migrate [--apply] [--json]` | database layer | a database, when there is a migration file or a table | lists pending migrations, applies them, verifies |
 | `db reset [--json]` | database layer | a database | drops every table and recreates from the model |
 | `db drop [--json]` | database layer | a database | drops every table and the ledger |
 | `db dump [--json]` | database layer | | prints the model's snapshot |
@@ -79,16 +79,21 @@ variable against the names Fly has. A required variable must be in `fly secrets`
 `[env]` is refused even when `fly secrets` has it too, because `fly.toml` is committed. A
 defaulted or optional variable may be in neither. The deploy names every offender in one
 message and exits 1 before it builds. It reads names only, never a value, and when `config`
-itself refuses, its lines are what the deploy prints. After deploying it polls
+itself refuses, its lines are what the deploy prints. An application with no migration is
+then read with `db dump --json`: when the model has tables, the deploy exits 1 before it builds
+and names `eezo db freeze <name>`; when the model has none, or the application has no `db`
+command, the deploy goes on with no database secret. After deploying it polls
 `/eezo/health` for up to ninety seconds.
 
 ## Which commands open a database
 
 `status`, `sync`, `migrate`, `reset` and `drop` run with a database installed, and so does the
-application itself. `freeze`, `dump`, `ddl`, `routes`, `config` and `help` never touch one: `freeze`
-diffs the model against `db/schema.json`, and the rest read the model alone. `dev` on the
-umbrella runs the drift check first, and serves with the database down after a warning. A
-refused `application.conf` stops the application and `dev` before either opens a database.
+application itself. `migrate` is the exception when there is nothing to migrate, no migration
+file and no table in the model: it opens no database and exits 0. `freeze`, `dump`, `ddl`,
+`routes`, `config` and `help` never touch one: `freeze` diffs the model against `db/schema.json`,
+and the rest read the model alone. `dev` on the umbrella runs the drift check first, and serves
+with the database down after a warning. A refused `application.conf` stops the application and
+`dev` before either opens a database.
 
 ## `--json`
 
