@@ -12,10 +12,11 @@ usage() {
   cat <<'EOF'
 usage: bin/fast [--examples|--site] <sbt command>...
 
-Runs sbt once, in batch mode, with the environment bin/gate sets up: DOCKER_HOST at the colima
-socket, the testcontainers API version pin, no stale local-worktree.sbt in a linked worktree, the
-repository's git hooks. No locks, no gate steps. The build is the root by default, examples/ with
---examples, site/ with --site.
+Runs sbt once, as `sbt --server -batch`: one new JVM that leaves no sbt server behind. It has
+the environment bin/gate sets up: DOCKER_HOST at the colima socket, the testcontainers API
+version pin, no stale local-worktree.sbt in a linked worktree, the repository's git hooks. No
+locks, no gate steps. The build is the root by default, examples/ with --examples, site/ with
+--site.
 
 Each argument is one sbt command, so this runs two commands in one sbt start:
 
@@ -26,6 +27,12 @@ under modules, so upickle and not eezoUpickle, except sbt-plugin, whose id is sb
 examples build resolves eezo from the local ivy cache, so after a module change run
 `bin/fast publishLocalForExample` first. The verdict is the munit summary at the end of the
 output.
+
+sbt 2 keeps test results in a cache: `test` reports a suite whose inputs did not change as
+cached and does not run it. testOnly always runs the suite it names. To run a whole module again,
+as the gate does, use testFull:
+
+  bin/fast http/testFull
 
 To format one file, name the project that owns it and give the path absolute, since every
 project of the aggregate resolves a relative one against its own directory and fails:
@@ -56,5 +63,5 @@ TOOL=fast
 . "$ROOT/bin/lib/env.sh"
 
 rel=${DIR#"$ROOT"}
-echo "fast: in ${rel:-.}: sbt -batch $*"
-cd "$DIR" && exec sbt -batch "$@"
+echo "fast: in ${rel:-.}: sbt --server -batch $*"
+cd "$DIR" && exec sbt --server -batch "$@"

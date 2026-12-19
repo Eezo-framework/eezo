@@ -1,12 +1,13 @@
 package io.eezo.sbt
 
+import java.io.{BufferedReader, File, InputStreamReader}
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 
-/** The dev loop's secret: one per sbt session, handed to every forked child unless sbt's own
-  * environment already names one; and the values the console took, handed to every fork after. The
-  * fork itself needs a real JVM and a port, and is exercised by hand instead.
-  */
+import scala.concurrent.duration.*
+
 class DevProcessSuite extends munit.FunSuite {
 
   test("an EEZO_SECRET already in sbt's environment wins, and the child inherits it") {
@@ -66,42 +67,202 @@ class DevProcessSuite extends munit.FunSuite {
     assertEquals(DevProcess.SecretVar, "EEZO_SECRET")
   }
 
-  private def sleeper(): Process = {
-    val windows = sys.props("os.name").toLowerCase.contains("windows")
-    val command =
-      if (windows) Seq("ping", "-n", "40", "127.0.0.1")
-      else Seq("sleep", "40")
-    // A list, not a splice: `xs: _*` and `xs*` are each one axis's spelling.
-    val args = new java.util.ArrayList[String]
-    command.foreach(arg => args.add(arg): Unit)
-    val sink = java.io.File.createTempFile("eezo-slot", ".log")
-    sink.deleteOnExit()
-    new ProcessBuilder(args).redirectOutput(sink).redirectError(sink).start()
+  test("the building marker is the line the launcher reads") {
+    assertEquals(DevProcess.Building, "eezo dev: building")
   }
 
-  test("restarting one base leaves the other running, and stop with no argument reaps both") {
-    val a         = java.nio.file.Files.createTempDirectory("eezo-a").toFile
-    val b         = java.nio.file.Files.createTempDirectory("eezo-b").toFile
-    val first     = sleeper()
-    val other     = sleeper()
-    val restarted = sleeper()
-    try {
-      DevProcess.claim(a, () => first)
-      DevProcess.claim(b, () => other)
-      DevProcess.claim(a, () => restarted)
+  test("the application starts with the dev command") {
+    assertEquals(DevProcess.Arguments, Seq("dev"))
+  }
+
+  test("the main class of the build is the entry, and a build with none says what to define") {
+    assertEquals(DevProcess.entry(Some("shop.Main")), "shop.Main")
+    val error = intercept[RuntimeException](DevProcess.entry(None))
+    assertEquals(
+      error.getMessage,
+      "eezoRestart: no main class. Define an `object Main` extending `EezoApp`, `HttpApp` or `DbApp`."
+    )
+  }
+
+  override val munitTimeout: Duration = 2.minutes
+
+  private val directory: File = Files.createTempDirectory("eezo-dev-process").toFile
+
+  private def application(name: String, body: String): String = {
+    val source = new File(directory, s"$name.java")
+    Files.write(
+      source.toPath,
+      s"""public class $name {
+         |  public static void main(String[] args) throws Exception {
+         |    $body
+         |    System.out.println("ready");
+         |    Thread.sleep(600000);
+         |  }
+         |}
+         |""".stripMargin.getBytes(StandardCharsets.UTF_8)
+    )
+    source.getAbsolutePath
+  }
+
+  private lazy val sleeper: String = application("Sleeper", "")
+
+  private lazy val deaf: String = application(
+    "Deaf",
+    """Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+      |      try { Thread.sleep(600000); } catch (InterruptedException e) { }
+      |    }));""".stripMargin
+  )
+
+  private lazy val reader: String =
+    application("Reader", "if (System.in.read() == -1) System.exit(42);")
+
+  private val forked = List.newBuilder[Process]
+
+  private def launched(source: String, base: File = directory): Process = {
+    val process =
+      DevProcess.launch(None, Seq.empty, Seq(directory), source, Seq.empty, base, piped = true)
+    forked += process
+    process
+  }
+
+  private def started(source: String, base: File = directory): Process = {
+    val process = launched(source, base)
+    val out     = new BufferedReader(new InputStreamReader(process.getInputStream))
+    assertEquals(out.readLine(), "ready")
+    process
+  }
+
+  private def killed[A](body: => A): A =
+    try body
+    finally {
+      DevProcess.stop()
+      forked.result().foreach(process => process.destroyForcibly(): Unit)
+    }
+
+  test(
+    "a restart kills the running application before it starts the next, so the two never race for the port"
+  ) {
+    killed {
+      val first  = launched(sleeper)
+      val second = started(sleeper)
       assert(!first.isAlive)
-      assert(other.isAlive)
+      assert(second.isAlive)
+      assert(DevProcess.alive)
+      DevProcess.stop()
+      assert(!second.isAlive)
+      assert(!DevProcess.alive)
+    }
+  }
+
+  test("restarting and stopping one project leave the sibling running, and the reaper stops both") {
+    killed {
+      val siblingBase = Files.createTempDirectory("eezo-sibling").toFile
+      val first       = started(sleeper)
+      val sibling     = started(sleeper, siblingBase)
+      val restarted   = started(sleeper)
+      assert(!first.isAlive)
+      assert(sibling.isAlive)
       assert(restarted.isAlive)
-      DevProcess.stop(b)
-      assert(!other.isAlive)
+
+      DevProcess.stop(siblingBase)
+      assert(!sibling.isAlive)
       assert(restarted.isAlive)
+
+      val secondSibling = started(sleeper, siblingBase)
       DevProcess.stop()
       assert(!restarted.isAlive)
-    } finally {
+      assert(!secondSibling.isAlive)
+    }
+  }
+
+  test("an application that ignores the polite signal is killed after ten seconds") {
+    killed {
+      val process = started(deaf)
+      val before  = System.nanoTime()
       DevProcess.stop()
-      Seq(first, other, restarted).foreach { process =>
-        if (process.isAlive) process.destroyForcibly(): Unit
-      }
+      assert(!process.isAlive)
+      assert(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - before) >= 10L)
+    }
+  }
+
+  test(
+    "the first launch registers the reaper with the JVM, so sbt strands no application when it exits"
+  ) {
+    killed {
+      started(sleeper)
+      val registered = Runtime.getRuntime.removeShutdownHook(DevProcess.reaper)
+      if (registered) Runtime.getRuntime.addShutdownHook(DevProcess.reaper)
+      assert(registered)
+    }
+  }
+
+  test("the application the console forks reads the end of its input at once") {
+    killed {
+      val process = launched(reader)
+      assert(process.waitFor(20, TimeUnit.SECONDS))
+      assertEquals(process.exitValue(), 42)
+    }
+  }
+
+  test("an application forked without pipes writes to the console of sbt, not to the plugin") {
+    killed {
+      val process =
+        DevProcess.launch(
+          None,
+          Seq.empty,
+          Seq(directory),
+          sleeper,
+          Seq.empty,
+          directory,
+          piped = false
+        )
+      forked += process
+      assertEquals(process.getInputStream.read(), -1)
+      assertEquals(process.getErrorStream.read(), -1)
+    }
+  }
+
+  test("the restart by hand says which main class it started, and never the secret") {
+    killed {
+      val said = List.newBuilder[String]
+      DevProcess.restart(
+        None,
+        Seq.empty,
+        Seq(directory),
+        sleeper,
+        Seq.empty,
+        directory,
+        line => said += line
+      )
+      assertEquals(said.result(), List(s"eezo dev: started $sleeper"))
+    }
+  }
+
+  test("stop ends the running application and says so") {
+    killed {
+      started(sleeper)
+      val said = List.newBuilder[String]
+      DevProcess.stop(directory, log = line => said += line)
+      assert(!DevProcess.alive)
+      assertEquals(said.result(), List("eezo dev: stopped"))
+    }
+  }
+
+  test("a quiet stop ends the running application and says nothing") {
+    killed {
+      started(sleeper)
+      val said = List.newBuilder[String]
+      DevProcess.stop(directory, quiet = true, log = line => said += line)
+      assert(!DevProcess.alive)
+      assertEquals(said.result(), List.empty[String])
+    }
+  }
+
+  test("stop with no running application says nothing") {
+    killed {
+      val said = List.newBuilder[String]
+      DevProcess.stop(directory, log = line => said += line)
+      assertEquals(said.result(), List.empty[String])
     }
   }
 }

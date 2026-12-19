@@ -1,0 +1,1450 @@
+#!/usr/bin/env bash
+#
+# The eezo launcher — layer 3 of design/cli.md §4. It adds no capability, only ergonomics:
+# everything except `new` is a forward to the application's own dispatch (`sbt "run <cmd>"`) or to
+# an sbt-eezo task, so this script can stay a page long and never needs the user's classpath.
+#
+# `new` is the one command that cannot forward, because nothing exists yet to forward to. The
+# scaffold takes its versions from a file: `.eezo-version` at the repository root when this script
+# runs from a checkout (written by `sbt publishLocalForExample`, so a scaffold resolves the locally
+# published eezo), and otherwise `~/.eezo/eezo-version`, which the installer at
+# https://eezo.io/install writes with the released version.
+
+set -euo pipefail
+unset CDPATH
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$SCRIPT_DIR")"
+
+usage() {
+  cat <<'EOF'
+eezo — the framework launcher
+
+  eezo new <name>       scaffold a new application in ./<name>
+  eezo new .            scaffold a new application in the current directory, named after it
+      --tailwind        with a tailwind.css at the root and the stylesheet linked from the page
+  eezo dev              the dev console: serve, restart on save, errors, routes, schema
+      --no-tui          the same loop as lines, no screen and no keys: for a pipe or a log
+      --json            the same loop as one JSON object per line: for an agent or a tool
+  eezo build            stage the app for deployment (jars, migrations, Dockerfile)
+  eezo deploy           ship it: build, deploy to Fly.io, migrate, wait for health
+      --fly             the Fly.io target (the default; long form: --target fly)
+      --app <name>      Fly app name (first deploy; required when non-interactive)
+  eezo upgrade          move to the latest eezo on Maven Central: this command, what
+                        `new` scaffolds, and the project in the current directory
+
+forwarded to the application (run from the project directory):
+  eezo routes           what is mounted
+  eezo config           the variables application.conf names, one per line: variable,
+                        path, redacted|plain, required|defaulted|optional, tab separated
+  eezo db <command>     the schema commands: status | sync | freeze | migrate |
+                        reset | drop | dump | ddl; `eezo db` alone lists them
+  eezo help             every command the application answers
+  every forwarded command takes --json
+EOF
+}
+
+need_sbt() {
+  command -v sbt > /dev/null || {
+    echo "eezo: sbt not found on PATH. Install sbt (https://www.scala-sbt.org) first." >&2
+    exit 1
+  }
+}
+
+# sbt is an implementation detail of the forwarded commands, so its own voice is silenced; the
+# application's output passes through untouched (the scaffold sets `run / outputStrategy :=
+# StdoutOutput`, so the forked app writes straight to this terminal, not through sbt's logger).
+# Three noise sources, each silenced at the narrowest point that gets it:
+#
+#   - sbt's [info]/[success] chatter: `-error` raises sbt's own log level. Compile errors are
+#     [error] and still come through, which is exactly right.
+#   - the JDK's Unsafe / native-access WARNING blocks from *sbt's* JVM: turned off with the two
+#     flags below rather than filtered, because eezo's own boot warnings reach stderr through
+#     java.util.logging with the same "WARNING:" prefix and must not be swallowed. The flags are
+#     JDK 23+; eezo's runtime floor is far above that, and sbt runs on the same JVM.
+#     SBT_OPTS reaches only sbt's JVM — the forked application gets `run / javaOptions`.
+#   - the three "[error] Nonzero exit code" lines sbt prints when the app exits 1: that exit code
+#     is the command's *answer* (drift, refusal — design/cli.md), not a failure of the build, so
+#     those specific lines are dropped. The app's code is still this script's exit code.
+
+# The spinner: a braille wheel on stderr while a slow step works. Stderr and only when it is a
+# TTY, so a redirected stdout (`--json > file`) never receives a spinner byte, and CI logs stay
+# clean. The trap clears the line however the script leaves.
+SPIN_PID=""
+
+spin_start() {
+  [ -t 2 ] || return 0
+  (
+    frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    i=0
+    while :; do
+      printf '\r\033[2K%s %s' "${frames[i % 10]}" "$1" >&2
+      i=$((i + 1))
+      sleep 0.1
+    done
+  ) &
+  SPIN_PID=$!
+}
+
+spin_stop() {
+  if [ -n "$SPIN_PID" ]; then
+    kill "$SPIN_PID" 2> /dev/null || true
+    wait "$SPIN_PID" 2> /dev/null || true
+    SPIN_PID=""
+    printf '\r\033[2K' >&2
+  fi
+}
+trap spin_stop EXIT
+
+sbt_at() { # <level flag> <sbt args...>: sbt with its own JVM's warnings off, at the given level
+  SBT_OPTS="${SBT_OPTS:-} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow" \
+    sbt "$1" -batch "${@:2}"
+}
+
+# At -error sbt itself prints nothing but a build error, so the stream is the application's. No
+# format as well: under CI (the CI variable set, as GitHub Actions sets it) sbt 1.13 writes the
+# clear to end of screen escape, ESC[0J, on stdout when it exits, at every log level, and the
+# deploy preflight, which parses that stream, took it for one more line.
+sbt_cmd() { sbt_at -error -Dsbt.log.noformat=true "$@"; }
+
+# Runs a command under the spinner, streams captured separately (stdout must stay machine-pure),
+# replayed by replay_captured afterwards. Returns the command's code.
+CAPTURED_OUT=""
+CAPTURED_ERR=""
+
+run_captured() { # <label> <command...>
+  local label="$1"
+  shift
+  CAPTURED_OUT="$(mktemp)"
+  CAPTURED_ERR="$(mktemp)"
+  spin_start "$label"
+  set +e
+  "$@" > "$CAPTURED_OUT" 2> "$CAPTURED_ERR"
+  local code=$?
+  set -e
+  spin_stop
+  return "$code"
+}
+
+replay_captured() { # <stdout filter regex, or '' for none>
+  if [ -n "$1" ]; then grep -vE "$1" "$CAPTURED_OUT" || true; else cat "$CAPTURED_OUT"; fi
+  cat "$CAPTURED_ERR" >&2
+  rm -f "$CAPTURED_OUT" "$CAPTURED_ERR"
+  CAPTURED_OUT=""
+  CAPTURED_ERR=""
+}
+
+# The three "[error] Nonzero exit code" lines sbt prints when the app exits 1: that exit code is
+# the command's *answer* (drift, refusal — design/cli.md), not a failure of the build, so they are
+# dropped; the app's code is still this script's code.
+SBT_NOISE='^\[error\] ([Nn]onzero exit code returned from runner|\([^)]*[Rr]un\) [Nn]onzero exit code|Total time:)'
+
+# A forwarded command, spun: sbt works silently behind the wheel, then the app's own output lands
+# exactly as it was written, streams intact.
+forward() { # <label> <sbt args...>
+  local label="$1"
+  shift
+  local code=0
+  run_captured "$label" sbt_cmd "$@" || code=$?
+  replay_captured "$SBT_NOISE"
+  exit "$code"
+}
+
+# The same forward without capture, for the one command that talks back: `freeze` prompts on
+# destructive changes, and a prompt behind a spinner is a hang with good intentions.
+forward_live() {
+  set +e
+  sbt_cmd "$@" | grep -vE "$SBT_NOISE"
+  local code="${PIPESTATUS[0]}"
+  set -e
+  exit "$code"
+}
+
+# ---------------------------------------------------------------------------------------------
+# dev — the console. It lives in the sbt plugin: `eezoDev` is a command of sbt-eezo that owns the
+# terminal, watches the sources, compiles, forks the application, and draws a full screen console
+# with the log, the compile errors, the route table, the schema drift and the config variables as
+# panes, and the schema commands on keys. So this script hands sbt the terminal and gets out of
+# the way: no pipe, no `-batch` (the sbt launcher spells that as `</dev/null`, which would leave
+# the console no keyboard), and sbt's own progress bars off. `--no-tui` asks the plugin for the
+# same loop as lines (`eezoDev --plain`) and `--json` as one JSON object per line
+# (`eezoDev --json`): no screen, no keys, so a pipe, a log file or an agent driving the build can
+# read it; Ctrl-C, or killing sbt, stops it and the application with it. Without a terminal and
+# without a flag only `eezoDev --once` runs, which stops by itself.
+#
+# A project pinned to an sbt-eezo from before the console (DEV_CONSOLE_SINCE) still has only the
+# `~eezoRestart` alias, so for those the console below is built here from sbt's output, as it was
+# before: two marker lines from the plugin, sbt's [error] lines, and the application's own
+# output. The pin is read off the project, not off this script's checkout: `site/` pins a release
+# in its own build even though it sits beside a snapshot.
+# ---------------------------------------------------------------------------------------------
+
+DEV_CONSOLE_SINCE="0.4.0"
+
+# Whether the project in the current directory is on the given eezo release or a later one: the
+# `sbt-eezo` version it pins, a literal in project/plugins.sbt or, when that line reads
+# `EezoVersion.value`, the literal in project/project/EezoVersion.scala. Commented out lines are
+# skipped and the last pin wins, so an old pin left above the real one as a comment does not count.
+# A `+` in the version is a locally published snapshot, always the current plugin, and a project
+# that pins neither way (the examples build reads `.eezo-version`) is taken to be current.
+pinned_since() { # pinned_since <release>
+  local pinned
+  pinned="$(sed -nE '/^[[:space:]]*\/\//d; s/.*"io\.eezo" *% *"sbt-eezo" *% *"([^"]+)".*/\1/p' project/plugins.sbt 2> /dev/null | tail -1)"
+  [ -n "$pinned" ] ||
+    pinned="$(sed -nE '/^[[:space:]]*\/\//d; s/.*val value: *String *= *"([^"]+)".*/\1/p' project/project/EezoVersion.scala 2> /dev/null | tail -1)"
+  [ -n "$pinned" ] || return 0
+  case "$pinned" in *+*) return 0 ;; esac
+  [ "$(printf '%s\n%s\n' "$1" "$pinned" | sort -V | head -1)" = "$1" ]
+}
+
+dev() { # [--no-tui | --json]
+  need_sbt
+  local command="eezoDev"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-tui) command="eezoDev --plain" ;;
+      --json) command="eezoDev --json" ;;
+      *)
+        echo "eezo dev: unknown option $1 (the options are --no-tui and --json)" >&2
+        exit 1
+        ;;
+    esac
+    shift
+  done
+  if pinned_since "$DEV_CONSOLE_SINCE"; then
+    # `--server`: on an sbt 2 project the sbt script runs a thin client by default, and the
+    # console must run in the process that owns this terminal.
+    SBT_OPTS="${SBT_OPTS:-} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Dsbt.supershell=false" \
+      exec sbt --server -error "$command"
+  fi
+  # The older plugin's console is lines already, so `--no-tui` changes nothing here, and it has
+  # no event stream, so `--json` gets the lines too.
+  dev_legacy
+}
+
+# ---- the console built here, for a project on an older plugin ------------------------------
+
+DEV_STATUS=""
+DEV_WATCHING="watching for changes; Ctrl-C stops"
+
+# One line to the console, under the status line when one is showing. The clear and the line go
+# out in one write, so the spinner, which redraws every 100 ms, can seldom land between them.
+dev_say() {
+  if [ -t 2 ]; then printf '\r\033[2K' >&2; fi
+  printf '%s\n' "$1"
+  if [ -n "$DEV_STATUS" ] && [ -t 2 ]; then printf '  %s' "$DEV_STATUS" >&2; fi
+}
+
+# A static status line on stderr; it stays until the next event redraws or clears it.
+dev_status() {
+  DEV_STATUS="$1"
+  if [ -t 2 ]; then printf '\r\033[2K  %s' "$1" >&2; fi
+}
+
+# A java.util.logging record header: "<date> <time> <logger class> <method>", no parentheses, so a
+# stack frame ("at org.eclipse.jetty.X.y(File.java:1)") never passes for one.
+JUL_NOISE='^[^(]* (org\.eclipse\.jetty|com\.zaxxer\.hikari)[A-Za-z0-9_.$]* [A-Za-z0-9_$<>]+$'
+
+dev_console() {
+  # The subshell's own trap: a Ctrl-C ends the loop here, and the status line must not be left
+  # under the prompt.
+  trap 'spin_stop; if [ -t 2 ]; then printf "\r\033[2K" >&2; fi' EXIT
+  local line pending="" changed=""
+  spin_start "starting sbt"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      # sbt narrates its watch at info level whatever level it was started at, so the narration
+      # is dropped here; the triggering file's name is kept for the spinner's label.
+      "[info] Build triggered by "*)
+        changed="${line#\[info\] Build triggered by }"
+        changed="${changed%%. Running *}"
+        changed="${changed##*/}"
+        continue
+        ;;
+      "[info] "*"Monitoring source files for "* | "[info]    Press <enter> to interrupt"* | "[success] Total time:"*)
+        continue
+        ;;
+      "eezo dev: building")
+        DEV_STATUS=""
+        spin_stop
+        spin_start "compiling${changed:+ ($changed changed)}"
+        changed=""
+        continue
+        ;;
+      "eezo dev: started "*)
+        spin_stop
+        dev_status "$DEV_WATCHING"
+        continue
+        ;;
+      # sbt's summary of a failed task, after the diagnostics: "[error] (Compile / compile) ...".
+      "[error] ("*") "*)
+        spin_stop
+        dev_say "✗ build failed; the previous build keeps serving. Fix it and save."
+        dev_status "$DEV_WATCHING"
+        continue
+        ;;
+      "[error] Total time:"*)
+        continue
+        ;;
+    esac
+    # A record header is held until its level line says whether the pair is noise.
+    if [ -n "$pending" ]; then
+      case "$line" in
+        "INFO: "* | "CONFIG: "* | "FINE: "*)
+          pending=""
+          continue
+          ;;
+        *)
+          dev_say "$pending"
+          pending=""
+          ;;
+      esac
+    fi
+    if [[ $line =~ $JUL_NOISE ]]; then
+      pending="$line"
+      continue
+    fi
+    dev_say "$line"
+  done
+}
+
+dev_legacy() {
+  set +e
+  sbt_at -warn eezoDev 2>&1 | dev_console
+  local code="${PIPESTATUS[0]}"
+  set -e
+  exit "$code"
+}
+
+# ---------------------------------------------------------------------------------------------
+# deploy — design/cli.md records the ordering. The short version: `fly.toml` carries
+# `release_command = 'db migrate --apply'`, so Fly runs the migrations in a one-off machine with the
+# NEW image before any machine is updated; a nonzero exit stops the deployment and the old version
+# keeps serving. Migration ordering correctness comes from the platform, not from this script.
+# ---------------------------------------------------------------------------------------------
+
+FLY=""
+
+need_fly() {
+  FLY="$(command -v fly || command -v flyctl || true)"
+  [ -n "$FLY" ] || {
+    cat >&2 <<'MSG'
+✗ eezo deploy needs the Fly CLI.
+
+Install it (https://fly.io/docs/flyctl/install/), then authenticate:
+
+    fly auth login
+MSG
+    exit 1
+  }
+  "$FLY" auth whoami > /dev/null 2>&1 || {
+    cat >&2 <<'MSG'
+✗ Fly authentication is not available.
+
+Run:
+
+    fly auth login
+
+In CI, provide a deploy token through the FLY_API_TOKEN environment variable instead.
+MSG
+    exit 1
+  }
+}
+
+toml_value() { # toml_value <key> — first `key = 'value'` in fly.toml, quotes stripped
+  sed -n "s/^$1[[:space:]]*=[[:space:]]*[\"']\\{0,1\\}\\([^\"']*\\).*/\\1/p" fly.toml | head -1
+}
+
+# The generated fly.toml is the user's file: committed, editable, never rewritten unless deleted.
+# It carries only eezo's happy path — the release command, the service on the scaffold's port, and
+# the framework health check. Never secrets: those live in `fly secrets`, nowhere else.
+write_fly_toml() {
+  local name="$1" region="$2"
+  {
+    echo "# Generated by eezo deploy. Yours to edit; eezo rewrites it only if you delete it."
+    echo "app = '$name'"
+    [ -n "$region" ] && echo "primary_region = '$region'"
+    cat <<'TOML'
+
+[deploy]
+  # Runs in a one-off machine with the NEW image, before any app machine is updated. A nonzero
+  # exit stops the deployment and the old version keeps serving — this is eezo's migration
+  # ordering: the schema converges before new code takes traffic.
+  release_command = 'db migrate --apply'
+
+[http_service]
+  # Must match the app's `port` (EezoApp default: 8080).
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = '10s'
+    interval = '15s'
+    timeout = '5s'
+    method = 'GET'
+    path = '/eezo/health'
+TOML
+  } > fly.toml
+}
+
+# The configuration preflight: every variable application.conf names, as `eezo config` lists it,
+# checked against the names Fly holds, so that an application whose boot would refuse its own
+# configuration stops here and not in a crash loop on Fly. `eezo config` is the one source: this
+# script parses no HOCON and trusts the need as printed. Names only, as with the database secret:
+# `fly secrets list` shows digests and nothing here keeps them, and of the [env] table of fly.toml
+# only the keys are read.
+#
+# A project pinned to a release from before the `config` command (CONFIG_SINCE) is not checked:
+# its application answers `run config` with an unknown command, and no application on it can name
+# a Config class, so it deploys as it did before the check existed.
+
+CONFIG_SINCE="0.4.0"
+
+in_list() { # in_list <name> <names, one per line>: exact, so STRIPE_KEY is not STRIPE_KEY_OLD
+  case $'\n'"$2"$'\n' in
+    *$'\n'"$1"$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
+# The table runs from its `[env]` header to the next header, and a key may be indented and quoted
+# either way. Everything from the first `=` on is the value, which is dropped unread. A value that
+# opens a multi line string, three quotes of either kind, runs to the line that closes it, and the
+# lines in between are its text: in any table, read as keys or headers they would name variables
+# fly.toml does not set. A file saved with Windows line endings is read the same, or its [env]
+# header would never match and a committed secret there would pass unseen.
+fly_env_keys() { # the keys of the [env] table of fly.toml, one per line, and never a value
+  awk -v q="'" '
+    { sub(/\r$/, "") }
+    closer != "" { if (index($0, closer)) closer = ""; next }
+    /^[ \t]*\[/ { in_env = ($0 ~ /^[ \t]*\[[ \t]*env[ \t]*\][ \t]*(#.*)?$/); next }
+    /^[ \t]*(#|$)/ || !/=/ { next }
+    {
+      value = $0
+      sub(/^[^=]*=[ \t]*/, "", value)
+      opener = substr(value, 1, 3)
+      if ((opener == "\"\"\"" || opener == q q q) && !index(substr(value, 4), opener)) closer = opener
+    }
+    !in_env { next }
+    {
+      key = $0
+      sub(/=.*/, "", key)
+      gsub(/^[ \t]+|[ \t]+$/, "", key)
+      first = substr(key, 1, 1)
+      if (length(key) > 1 && (first == "\"" || first == q) && substr(key, length(key), 1) == first)
+        key = substr(key, 2, length(key) - 2)
+      print key
+    }' fly.toml
+}
+
+# A secret that is staged or only partly deployed carries an indicator in front of its name, `*` or
+# `!`, and is set all the same: the indicator is dropped whether it is its own field or glued to the
+# name, and a field of punctuation alone, such as a table border, is passed over. The first field
+# that is a word is the name. The header row, the one that names the NAME and DIGEST columns, is no
+# secret.
+secret_names() { # the names in `fly secrets list` text on stdin, one per line, and never a digest
+  awk '
+    !header && /(^|[ \t])NAME([ \t]|$)/ && /(^|[ \t])DIGEST([ \t]|$)/ { header = 1; next }
+    {
+      for (i = 1; i <= NF; i++) {
+        field = $i
+        sub(/^[*!]+/, "", field)
+        if (field !~ /^[A-Za-z0-9_]/) continue
+        if (field ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print field
+        break
+      }
+    }'
+}
+
+config_preflight() {
+  pinned_since "$CONFIG_SINCE" || return 0
+  local code=0
+  run_captured "reading application.conf" sbt_cmd "run config" || code=$?
+  if [ "$code" -ne 0 ]; then
+    replay_captured "$SBT_NOISE"
+    exit 1
+  fi
+  local rows="$CAPTURED_OUT"
+  cat "$CAPTURED_ERR" >&2
+  rm -f "$CAPTURED_ERR"
+
+  # A line that is not a row stops the deploy rather than being skipped: a skipped line could be
+  # a required variable that sbt or the application printed something in front of. The line is
+  # matched whole before it is split, because read with a tab in IFS takes tabs as whitespace and
+  # would fold an empty field, a leading tab or a trailing tab into a row that looks well formed.
+  local variables="" required="" redacted="" row variable redaction need line=0
+  local grammar=$'^([A-Za-z_][A-Za-z0-9_]*)\t[^\t]+\t(plain|redacted)\t(required|defaulted|optional)$'
+  while IFS= read -r row || [ -n "$row" ]; do
+    line=$((line + 1))
+    if ! [[ $row =~ $grammar ]]; then
+      rm -f "$rows"
+      {
+        echo "✗ deployment cannot continue: line $line of what eezo config printed is not a variable row, so the"
+        echo "  variables application.conf names cannot be checked. Run eezo config to see it."
+      } >&2
+      exit 1
+    fi
+    variable="${BASH_REMATCH[1]}" redaction="${BASH_REMATCH[2]}" need="${BASH_REMATCH[3]}"
+    in_list "$variable" "$variables" || variables+="$variable"$'\n'
+    [ "$redaction" != redacted ] || redacted+="$variable"$'\n'
+    [ "$need" != required ] || required+="$variable"$'\n'
+  done < "$rows"
+  rm -f "$rows"
+  [ -n "$variables" ] || return 0
+
+  # Fly is asked for its secrets only when a required variable is not already in [env], so a
+  # failing `fly secrets list` stops no deploy that never needed it. A failure stops the deploy on
+  # its own line, rather than reporting every variable as missing.
+  local env_keys secrets="" listed name
+  env_keys="$(fly_env_keys)"
+  for name in $required; do
+    in_list "$name" "$env_keys" && continue
+    if ! listed="$("$FLY" secrets list)"; then
+      {
+        echo "✗ deployment cannot continue: fly secrets list failed, so the variables application.conf names"
+        echo "  cannot be checked. See the output above."
+      } >&2
+      exit 1
+    fi
+    secrets="$(secret_names <<< "$listed")"
+    break
+  done
+
+  # Names and places only: the report is built from the variable names, never from a line read.
+  local report=""
+  for name in $variables; do
+    if in_list "$name" "$redacted" && in_list "$name" "$env_keys"; then
+      report+="    $name is redacted and belongs in fly secrets, not in fly.toml, which is committed: remove it from the [env] table and set it with fly secrets set $name=..."$'\n'
+    elif ! in_list "$name" "$required" || in_list "$name" "$secrets"; then
+      continue
+    elif in_list "$name" "$redacted"; then
+      report+="    $name is required and redacted: set it with fly secrets set $name=..."$'\n'
+    elif ! in_list "$name" "$env_keys"; then
+      report+="    $name is required: set it with fly secrets set $name=..., or as a key of the [env] table of fly.toml"$'\n'
+    fi
+  done
+  if [ -n "$report" ]; then
+    {
+      echo "✗ deployment cannot continue: the variables application.conf names are not all in place on Fly."
+      echo
+      printf '%s' "$report"
+    } >&2
+    exit 1
+  fi
+  return 0
+}
+
+deploy() {
+  local target="fly" app=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --fly) target="fly"; shift ;;
+      --target) target="$2"; shift 2 ;;
+      --target=*) target="${1#*=}"; shift ;;
+      --app) app="$2"; shift 2 ;;
+      --app=*) app="${1#*=}"; shift ;;
+      *) echo "eezo: unknown deploy option '$1'" >&2; exit 1 ;;
+    esac
+  done
+
+  if [ "$target" != "fly" ]; then
+    {
+      echo "✗ unsupported deployment target: $target"
+      echo
+      echo "supported targets:"
+      echo "    fly"
+    } >&2
+    exit 1
+  fi
+
+  need_sbt
+  need_fly
+
+  # First deploy: let `fly launch` create the app and pick the nearest region — that detection is
+  # Fly's, not something eezo should reimplement — then replace its generated config with eezo's.
+  if [ ! -f fly.toml ]; then
+    echo "→ first deploy: creating the Fly app"
+    if [ -n "$app" ]; then
+      "$FLY" launch --no-deploy --yes --name "$app"
+    elif [ -t 0 ]; then
+      "$FLY" launch --no-deploy --yes
+    else
+      echo "✗ first deploy in a non-interactive session needs --app <name>" >&2
+      exit 1
+    fi
+    [ -f fly.toml ] || { echo "✗ fly launch did not write fly.toml" >&2; exit 1; }
+    local name region
+    name="$(toml_value app)"
+    region="$(toml_value primary_region)"
+    [ -n "$name" ] || { echo "✗ could not read the app name from fly.toml" >&2; exit 1; }
+    write_fly_toml "$name" "$region"
+    echo "→ wrote fly.toml (app: $name${region:+, region: $region})"
+  fi
+
+  # The database secret preflight: an app with migrations will run `db migrate --apply` on
+  # deploy, which needs a database. Names only — secret values never reach this machine.
+  if [ -d db/migrations ] && [ -n "$(ls db/migrations 2> /dev/null)" ]; then
+    if ! "$FLY" secrets list 2> /dev/null | grep -qE '(DATABASE_URL|EEZO_DB_URL)'; then
+      cat >&2 <<'MSG'
+✗ deployment cannot continue: no database secret is set.
+
+This app has migrations, and `db migrate --apply` runs during deploy. Set the
+database secret first:
+
+    fly secrets set DATABASE_URL=postgres://user:password@host/dbname
+
+(eezo also understands EEZO_DB_URL / EEZO_DB_USER / EEZO_DB_PASS.)
+MSG
+      exit 1
+    fi
+  fi
+
+  config_preflight
+
+  local staged=0
+  run_captured "staging the application" sbt_cmd eezoStage || staged=$?
+  replay_captured ''
+  [ "$staged" -eq 0 ] || {
+    echo "✗ build failed; deployment was not attempted" >&2
+    exit 1
+  }
+  [ -f target/eezo/stage/Dockerfile ] || {
+    echo "✗ staging produced no Dockerfile at target/eezo/stage" >&2
+    exit 1
+  }
+
+  # Fly's output is streamed on purpose: the release command's (migration) output is in it, and
+  # that is exactly what a failed deploy needs on screen.
+  echo "→ deploying to Fly (migrations run before the new version takes traffic)"
+  # --config as an absolute path: fly resolves a relative one against the working-directory
+  # argument (the stage dir), not against the shell's cwd — found the hard way on first contact.
+  "$FLY" deploy target/eezo/stage --config "$PWD/fly.toml" || {
+    {
+      echo
+      echo "✗ deployment failed; the previously deployed version, if any, is still serving."
+      echo "  A migration failure stops the deploy before traffic switches. See the output"
+      echo "  above, or: fly logs"
+    } >&2
+    exit 1
+  }
+
+  local url
+  url="https://$(toml_value app).fly.dev"
+  echo "→ waiting for health at $url/eezo/health"
+  for _ in $(seq 1 45); do
+    if curl -fsS -o /dev/null --max-time 5 "$url/eezo/health" 2> /dev/null; then
+      echo
+      echo "✓ deployed and healthy"
+      echo
+      echo "  $url"
+      return 0
+    fi
+    sleep 2
+  done
+  {
+    echo "✗ the app did not become healthy within 90 seconds."
+    echo "  Check: fly logs"
+  } >&2
+  exit 1
+}
+
+# ---------------------------------------------------------------------------------------------
+# upgrade — the installer again, which asks Maven Central for the latest release, records it and
+# replaces this script; then the project in the current directory, if there is one, is moved to
+# that release. The installer swaps the script in with a rename, so the bash reading this file
+# keeps the old inode and finishes cleanly.
+# ---------------------------------------------------------------------------------------------
+
+EEZO_SITE="${EEZO_SITE:-https://eezo.io}"
+
+upgrade() {
+  if [ -f "$ROOT/.eezo-version" ]; then
+    echo "eezo: this launcher runs from a checkout of the repository, and its version is whatever" >&2
+    echo "\`sbt publishLocalForExample\` published last. Run that at $ROOT to move it." >&2
+    exit 1
+  fi
+  local before after
+  before="$(grep '^version=' "${EEZO_HOME:-$HOME/.eezo}/eezo-version" 2> /dev/null | cut -d= -f2-)"
+  curl -fsSL "$EEZO_SITE/install" | bash
+  after="$(grep '^version=' "${EEZO_HOME:-$HOME/.eezo}/eezo-version" | cut -d= -f2-)"
+  [ -n "$after" ] || { echo "eezo: the installer recorded no version" >&2; exit 1; }
+  if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
+    bump_project "$after"
+  fi
+  if [ "$before" = "$after" ]; then
+    echo "eezo $after is the latest release; the command line is up to date."
+  else
+    echo "eezo ${before:-?} -> $after"
+  fi
+}
+
+# Rewrites the version on every eezo dependency and on the sbt plugin line in the current
+# project. Only lines that name an io.eezo artifact with a quoted version are touched, written
+# through a temporary file because sed -i is spelled differently on macOS and Linux.
+bump_project() { # <version>
+  local version="$1" file changed=0
+  for file in build.sbt project/plugins.sbt; do
+    [ -f "$file" ] || continue
+    sed -E \
+      -e "s/(\"io\.eezo\" *%% *\"eezo[a-z-]*\" *% *)\"[^\"]+\"/\1\"$version\"/g" \
+      -e "s/(\"io\.eezo\" *% *\"sbt-eezo\" *% *)\"[^\"]+\"/\1\"$version\"/g" \
+      "$file" > "$file.eezo-upgrade"
+    if cmp -s "$file" "$file.eezo-upgrade"; then
+      rm -f "$file.eezo-upgrade"
+    else
+      mv "$file.eezo-upgrade" "$file"
+      echo "updated $file to eezo $version"
+      changed=1
+    fi
+  done
+  [ "$changed" -eq 1 ] || echo "the project in $PWD is already on eezo $version"
+}
+
+read_version_file() {
+  local installed="${EEZO_HOME:-$HOME/.eezo}/eezo-version"
+  if [ -f "$ROOT/.eezo-version" ]; then
+    # A checkout: the locally published version, and the sbt the examples build pins.
+    VERSION_FILE="$ROOT/.eezo-version"
+    SBT_VERSION="$(grep '^sbt.version=' "$ROOT/examples/project/build.properties" | cut -d= -f2-)"
+  elif [ -f "$installed" ]; then
+    # An installed launcher: the released version the installer recorded.
+    VERSION_FILE="$installed"
+    SBT_VERSION="$(grep '^sbt.version=' "$VERSION_FILE" | cut -d= -f2-)"
+  else
+    echo "eezo: no version file at $ROOT/.eezo-version or $installed." >&2
+    echo "Install the command line with \`curl -fsSL https://eezo.io/install | bash\`, or run" >&2
+    echo "\`sbt publishLocalForExample\` at the eezo repository root and use bin/eezo from there." >&2
+    exit 1
+  fi
+  EEZO_VERSION="$(grep '^version=' "$VERSION_FILE" | cut -d= -f2-)"
+  SCALA_VERSION="$(grep '^scalaVersion=' "$VERSION_FILE" | cut -d= -f2-)"
+  JDK_FLOOR="$(grep '^jdkFloor=' "$VERSION_FILE" | cut -d= -f2-)"
+  [ -n "$EEZO_VERSION" ] && [ -n "$SCALA_VERSION" ] && [ -n "$JDK_FLOOR" ] && [ -n "$SBT_VERSION" ] || {
+    echo "eezo: $VERSION_FILE is missing one of version, scalaVersion, jdkFloor, sbt.version." >&2
+    exit 1
+  }
+}
+
+# The scaffold's gitignore entries, either written to a new .gitignore file or appended if .gitignore
+# already exists, in which case it names the entries it appended
+write_gitignore() { # <file>
+  local file="$1" existed=0 line added=()
+  [ ! -f "$file" ] || existed=1
+  for line in target/ .bsp/ .metals/ .bloop/; do
+    [ "$existed" -eq 1 ] && grep -qxF "$line" "$file" && continue
+    added+=("$line")
+  done
+  [ "${#added[@]}" -gt 0 ] || return 0
+  if [ -s "$file" ] && [ -n "$(tail -c1 "$file")" ]; then echo >> "$file"; fi
+  printf '%s\n' "${added[@]}" >> "$file"
+  [ "$existed" -eq 0 ] || echo "added ${added[*]} to the existing .gitignore"
+}
+
+# The note a coding agent reads before touching the project: which form of `eezo dev` it can
+# follow, what to wait for, and that the forwarded commands answer in JSON. Written once; a
+# project that has its own AGENTS.md keeps it, and a symlink by that name, dangling or not, is
+# left alone rather than written through.
+write_agents_note() { # <path>
+  [ ! -e "$1" ] && [ ! -L "$1" ] || return 0
+  cat > "$1" <<'EOF'
+# For agents
+
+This is an [eezo](https://eezo.io) application. The dev loop draws a full screen console for a
+person; an agent uses the same loop as a stream it can read.
+
+## The dev loop
+
+```
+eezo dev --json > dev.log 2>&1 &
+```
+
+builds the project, starts the application, and restarts it on every save, printing one JSON
+object per line, each with an `event` field:
+
+- `compiling` with a `build` number and the `trigger` file, then `built` or `failed` with the
+  same number. `failed` carries `diagnostics`, each with `path`, `line`, `column`, `severity`,
+  `message` and the compiler's `rendered` excerpt. The previous application keeps serving
+  through a failed build.
+- `started`, then `serving` with the `url`. Wait for it before making requests. `exited` with
+  the `code` when the application dies.
+- `line` with `stream` and `text`: the application's own output, routine boot records removed.
+- `routes` and `drift` at every start, the `eezo routes --json` and `eezo db status --json`
+  bodies, `drift` with `blocking` set when the drift gate holds the pages.
+- `config` at every start when the build names a Config class: the `variables` application.conf
+  names, each with its `path` and whether it is `set`, and the `offenders` of the read when boot
+  refuses, each with its `kind`, `path` and `line`. It never carries a value.
+
+Stop the loop with a signal to the sbt process; the application stops with it. `eezo dev
+--no-tui` prints the same events as text, and `sbt "eezoDev --once"` builds, waits for the
+application to serve, stops, and exits nonzero when it did not.
+
+## The commands
+
+`eezo routes`, `eezo db status`, `eezo db sync --apply`, `eezo db freeze <name>` and
+`eezo db migrate --apply` are the application's own commands; every one takes `--json`.
+Exit code 1 is the command's answer, drift found or a change refused, not a failure of the
+build. `eezo db` alone lists them, and `eezo help` lists everything the application answers.
+EOF
+}
+
+scaffold() {
+  # One name and, anywhere beside it, `--tailwind`: the scaffold then writes a `tailwind.css` at
+  # the root, which is what turns the plugin's stylesheet generator on, and links the stylesheet
+  # from the one page it writes. The file is the switch; the flag only writes it.
+  local dir="" tailwind=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --tailwind) tailwind=1 ;;
+      --*) echo "eezo: new does not know the flag '$arg'; it takes a name and --tailwind" >&2; exit 1 ;;
+      *)
+        [ -z "$dir" ] || { echo "eezo: new takes one name, got '$dir' and '$arg'" >&2; exit 1; }
+        dir="$arg"
+        ;;
+    esac
+  done
+  [ -n "$dir" ] || { echo "eezo: new needs a name: eezo new myapp, or eezo new . for the current directory ($(basename "$PWD"))" >&2; exit 1; }
+  # Any reference to the current directory such as: ./, "$PWD", or a symlink to it
+  if [ "$dir" -ef . ]; then dir="."; fi
+  if [ "$dir" = "." ]; then
+    # In place: the app is named after the directory
+    name="$(basename "$PWD")"
+    local existing=() file
+    for file in build.sbt build.sc build.mill project src; do
+      [ ! -e "$file" ] && [ ! -L "$file" ] || existing+=("$file")
+    done
+    [ "${#existing[@]}" -eq 0 ] || {
+      echo "eezo: this directory already has ${existing[*]}; new scaffolds a project only where there is none" >&2
+      exit 1
+    }
+    [ ! -L .gitignore ] || {
+      echo "eezo: .gitignore here is a symlink; new appends its entries only to a plain .gitignore" >&2
+      exit 1
+    }
+    [ ! -e .gitignore ] || { [ -f .gitignore ] && [ -r .gitignore ] && [ -w .gitignore ]; } || {
+      echo "eezo: .gitignore here is not a file new can append to; make it a writable file or remove it" >&2
+      exit 1
+    }
+  else
+    name="$dir"
+    [ ! -e "$dir" ] || { echo "eezo: ./$dir already exists" >&2; exit 1; }
+  fi
+  read_version_file
+
+  mkdir -p "$dir/project" "$dir/src/main/scala/app" "$dir/src/main/scala/models"
+
+  cat > "$dir/project/build.properties" <<EOF
+sbt.version=$SBT_VERSION
+EOF
+
+  cat > "$dir/project/plugins.sbt" <<EOF
+// The route table generator: scans src/main/scala/app/ and your models into
+// io.eezo.generated.Routes, and provides the eezo* tasks (eezoDev, eezoStatus, ...).
+addSbtPlugin("io.eezo" % "sbt-eezo" % "$EEZO_VERSION")
+EOF
+
+  cat > "$dir/build.sbt" <<EOF
+name         := "$name"
+scalaVersion := "$SCALA_VERSION"
+
+enablePlugins(EezoPlugin)
+
+libraryDependencies += "io.eezo" %% "eezo" % "$EEZO_VERSION"
+
+scalacOptions ++= Seq("-release", "$JDK_FLOOR", "-deprecation", "-feature", "-unchecked", "-no-indent")
+
+// eezo needs a modern JDK to run (virtual threads without pinning), so the app forks.
+run / fork           := true
+run / outputStrategy := Some(OutputStrategy.StdoutOutput)
+EOF
+
+  cat > "$dir/src/main/scala/Main.scala" <<'EOF'
+import io.eezo.EezoApp
+import io.eezo.db.Schema
+import io.eezo.generated.Routes
+import io.eezo.http.RouteTable
+
+/** The whole entry point. `main` is inherited and dispatches: `sbt run` serves on port 8080,
+  * `eezo dev` adds the drift check and restart-on-save, and `eezo db status|sync|freeze|migrate`
+  * are the schema commands.
+  *
+  * `schema` is abstract on `EezoApp`, so an application on the umbrella always says what it has,
+  * and a new one has no tables yet. When you add a model with `derives Table`, declare it in a
+  * Schema and name that here instead of `Schema.empty`:
+  *
+  * {{{
+  * object AppSchema extends Schema { val things = table[Thing] }
+  * // and in Main:  override def schema: Schema = AppSchema
+  * }}}
+  */
+object Main extends EezoApp {
+  override def schema: Schema     = Schema.empty
+  override def routes: RouteTable = Routes.table()
+}
+EOF
+
+  if [ "$tailwind" -eq 1 ]; then
+    cat > "$dir/tailwind.css" <<'EOF'
+/* The stylesheet eezo builds. The sbt plugin sees this file at the project root and runs the
+   Tailwind CLI over it on every build, writing assets/tailwind.css into the jar; nothing here is
+   committed but this file. source("src") keeps the scan to the sources. The how-to "Style with
+   Tailwind" in the docs has the rest. */
+@import "tailwindcss" source("src");
+EOF
+    cat > "$dir/src/main/scala/app/Index.scala" <<'EOF'
+package app
+
+import io.eezo.core.html.*
+import io.eezo.http.Assets
+import io.eezo.http.Request
+import io.eezo.http.Response
+
+/** `app/Index.scala` mounts `GET /`, calling `def index`: the filename is the route.
+  *
+  * The stylesheet is the one the build writes from `tailwind.css` at the project root, linked
+  * under the versioned address `Assets.url` gives it. Once the application has a second page, the
+  * link moves into a `Layout` named in `Main`, so every page gets it.
+  */
+object Index {
+
+  private val Docs = "https://eezo.io/docs"
+
+  private val BookModel =
+    """package models
+      |
+      |import io.eezo.core.Id
+      |import io.eezo.http.{Form, Resource}
+      |
+      |case class Book(
+      |    id: Id[Book],
+      |    title: String,
+      |    author: String
+      |) derives Form, Resource
+      |""".stripMargin
+
+  private val InlineCode =
+    "rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[0.875em] text-violet-800 " +
+      "break-words dark:bg-indigo-900 dark:text-violet-200"
+
+  private val Button =
+    "rounded-full border-2 px-5 py-2 font-bold no-underline transition hover:-translate-y-0.5 " +
+      "hover:shadow-[4px_4px_0_#1e1b4b] focus-visible:outline-3 focus-visible:outline-offset-2 " +
+      "focus-visible:outline-violet-600 motion-reduce:transition-none motion-reduce:hover:translate-y-0 " +
+      "dark:hover:shadow-[4px_4px_0_#c4b5fd]"
+
+  private def codeSpan(path: String): Html = code(Attrs.cls := InlineCode, path)
+
+  private def tutorial(number: Int, name: String, path: String, about: String): Html =
+    li(
+      a(
+        Attrs.cls := "flex gap-4 rounded-xl border-2 border-indigo-950 bg-white p-4 no-underline " +
+          "transition hover:-translate-y-0.5 hover:shadow-[4px_4px_0_#1e1b4b] " +
+          "focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-violet-600 " +
+          "motion-reduce:transition-none motion-reduce:hover:translate-y-0 " +
+          "dark:border-indigo-800 dark:bg-indigo-950 dark:hover:border-violet-300 dark:hover:shadow-[4px_4px_0_#c4b5fd]",
+        Attrs.href := s"$Docs/$path",
+        span(
+          Attrs.cls := "flex size-8 shrink-0 items-center justify-center rounded-full border-2 " +
+            "border-indigo-950 bg-yellow-300 font-extrabold text-indigo-950",
+          number.toString
+        ),
+        span(
+          strong(Attrs.cls := "block font-bold text-indigo-950 dark:text-white", name),
+          span(Attrs.cls := "block text-indigo-900/75 dark:text-indigo-200", about)
+        )
+      )
+    )
+
+  private def footerLink(name: String, href: String): Html =
+    a(Attrs.cls := "font-semibold text-violet-800 hover:underline dark:text-violet-300", Attrs.href := href, name)
+
+  def index(request: Request): Response = {
+    val _ = request
+    Response.Ok(
+      Html.doctype ++ html(
+        Attrs.lang := "en",
+        head(
+          meta(Attrs.charset := "utf-8"),
+          meta(Attrs.name := "viewport", Attrs.content := "width=device-width, initial-scale=1"),
+          title("eezo"),
+          link(Attrs.rel := "stylesheet", Attrs.href := Assets.url("tailwind.css"))
+        ),
+        body(
+          Attrs.cls := "bg-amber-50 font-sans text-indigo-950 dark:bg-[#14122b] dark:text-indigo-50",
+          main(
+            Attrs.cls := "mx-auto max-w-2xl px-6 py-12 sm:py-20",
+            header(
+              p(
+                Attrs.cls := "inline-block -rotate-2 rounded-lg border-2 border-indigo-950 bg-yellow-300 px-3 " +
+                  "py-0.5 text-xl font-extrabold text-indigo-950 shadow-[3px_3px_0_#1e1b4b] dark:shadow-none",
+                "eezo"
+              ),
+              h1(Attrs.cls := "mt-6 text-5xl font-extrabold tracking-tight sm:text-6xl", "it works"),
+              p(
+                Attrs.cls := "mt-4 text-lg/relaxed text-indigo-900/75 dark:text-indigo-200",
+                "Your application is running. This page lives in ",
+                codeSpan("src/main/scala/app/Index.scala"),
+                ". With ",
+                codeSpan("eezo dev"),
+                " running, change the heading and save, and this tab reloads."
+              ),
+              nav(
+                Attrs.cls := "mt-6 flex flex-wrap gap-3",
+                a(Attrs.cls := s"$Button border-indigo-950 bg-yellow-300 text-indigo-950", Attrs.href := s"$Docs/tutorials/getting-started", "Start the tutorial"),
+                a(Attrs.cls := s"$Button border-indigo-950 bg-white dark:border-indigo-800 dark:bg-indigo-950", Attrs.href := Docs, "Read the docs")
+              )
+            ),
+            section(
+              Attrs.cls := "mt-12",
+              h2(Attrs.cls := "text-2xl font-bold tracking-tight", "Add your first model"),
+              p(Attrs.cls := "mt-2", "Create ", codeSpan("src/main/scala/models/Book.scala"), ":"),
+              pre(
+                Attrs.cls := "mt-3 overflow-x-auto rounded-xl bg-indigo-950 p-4 font-mono text-sm/relaxed " +
+                  "text-indigo-100 dark:border-2 dark:border-indigo-800 dark:bg-[#0f0d24]",
+                code(BookModel)
+              ),
+              p(
+                Attrs.cls := "mt-3",
+                "Save it and open ",
+                codeSpan("/books"),
+                ": seven CRUD routes from one case class, with the rows in memory until you add a database. ",
+                codeSpan("eezo routes"),
+                " lists them."
+              )
+            ),
+            section(
+              Attrs.cls := "mt-12",
+              h2(Attrs.cls := "text-2xl font-bold tracking-tight", "Where to go next"),
+              p(Attrs.cls := "mt-2", "Read the tutorials in order the first time."),
+              ol(
+                Attrs.cls := "mt-4 space-y-3",
+                tutorial(1, "Your first application", "tutorials/getting-started", "Routing, handlers and the dev loop."),
+                tutorial(2, "From a case class to seven routes", "tutorials/first-model", "A model, a Postgres table and a migration."),
+                tutorial(3, "Adding sign in", "tutorials/sign-in", "Users, a login page, and rows each user owns."),
+                tutorial(4, "Deploying to Fly.io", "tutorials/deploy-to-fly", "Ship it with one command, no Dockerfile to write."),
+                tutorial(5, "A live page", "tutorials/a-live-page", "Updates in the browser with no JavaScript of yours.")
+              )
+            ),
+            footer(
+              Attrs.cls := "mt-12 flex flex-wrap gap-x-5 gap-y-2 border-t-2 border-indigo-100 pt-6 dark:border-indigo-900",
+              footerLink("How-to guides", s"$Docs/how-to"),
+              footerLink("Reference", s"$Docs/reference"),
+              footerLink("Example: a blog", s"$Docs/examples/blog"),
+              footerLink("GitHub", "https://github.com/Eezo-framework/eezo")
+            )
+          )
+        )
+      )
+    )
+  }
+}
+EOF
+  else
+    mkdir -p "$dir/src/main/resources/assets"
+    cat > "$dir/src/main/resources/assets/welcome.css" <<'EOF'
+/* The stylesheet of the starter page, linked from app/Index.scala. Delete it with that page.
+   Colours and shapes follow eezo.io. Nothing here reaches the network. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #fffbf2;
+  --surface: #ffffff;
+  --ink: #1d1b3a;
+  --muted: #5f5c7d;
+  --line: #ece7f8;
+  --edge: #1d1b3a;
+  --sun: #ffd84d;
+  --link: #4630c9;
+  --inline-bg: #f3eeff;
+  --inline-ink: #4630c9;
+  --code-bg: #1e1b4b;
+  --code-ink: #e9e6ff;
+  --sticker: #1d1b3a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14122b;
+    --surface: #1e1b4b;
+    --ink: #f2f0ff;
+    --muted: #b3aed6;
+    --line: #2e2a62;
+    --edge: #3e3980;
+    --link: #c9b9ff;
+    --inline-bg: #2a2660;
+    --inline-ink: #d9cfff;
+    --code-bg: #0f0d24;
+    --sticker: #c9b9ff;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+main {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: clamp(3rem, 8vw, 5rem) 1.5rem;
+}
+
+.logo {
+  display: inline-block;
+  margin: 0;
+  padding: 0.1rem 0.75rem;
+  border: 2px solid #1d1b3a;
+  border-radius: 0.5rem;
+  background: var(--sun);
+  color: #1d1b3a;
+  font-size: 1.25rem;
+  font-weight: 800;
+  transform: rotate(-2deg);
+  box-shadow: 3px 3px 0 var(--sticker);
+}
+
+h1 {
+  margin: 1.5rem 0 0;
+  font-size: clamp(3rem, 10vw, 3.75rem);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+}
+
+.lead {
+  margin: 1rem 0 0;
+  color: var(--muted);
+  font-size: 1.125rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+
+.button {
+  padding: 0.5rem 1.25rem;
+  border: 2px solid var(--edge);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.button.primary {
+  border-color: #1d1b3a;
+  background: var(--sun);
+  color: #1d1b3a;
+}
+
+.button:hover {
+  transform: translateY(-2px);
+  box-shadow: 4px 4px 0 var(--sticker);
+}
+
+section {
+  margin-top: 3rem;
+}
+
+h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  letter-spacing: -0.015em;
+}
+
+section p {
+  margin: 0.5rem 0 0;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+p code {
+  padding: 0.125em 0.375em;
+  border-radius: 0.25rem;
+  background: var(--inline-bg);
+  color: var(--inline-ink);
+  font-size: 0.875em;
+  overflow-wrap: anywhere;
+}
+
+pre {
+  margin: 0.75rem 0;
+  padding: 1rem;
+  overflow-x: auto;
+  border: 2px solid var(--edge);
+  border-radius: 0.75rem;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+ol {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+li + li {
+  margin-top: 0.75rem;
+}
+
+li a {
+  display: flex;
+  gap: 1rem;
+  padding: 1rem;
+  border: 2px solid var(--edge);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+li a:hover {
+  transform: translateY(-2px);
+  box-shadow: 4px 4px 0 var(--sticker);
+}
+
+a:focus-visible {
+  outline: 3px solid #5ab8ff;
+  outline-offset: 2px;
+}
+
+.number {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: 2px solid #1d1b3a;
+  border-radius: 50%;
+  background: var(--sun);
+  color: #1d1b3a;
+  font-weight: 800;
+}
+
+li strong,
+li span span {
+  display: block;
+}
+
+li span span {
+  color: var(--muted);
+}
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 2px solid var(--line);
+}
+
+footer a {
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+footer a:hover {
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  li a,
+  .button {
+    transition: none;
+  }
+
+  li a:hover,
+  .button:hover {
+    transform: none;
+  }
+}
+EOF
+    cat > "$dir/src/main/scala/app/Index.scala" <<'EOF'
+package app
+
+import io.eezo.core.html.*
+import io.eezo.http.Assets
+import io.eezo.http.Request
+import io.eezo.http.Response
+
+/** `app/Index.scala` mounts `GET /`, calling `def index`: the filename is the route.
+  *
+  * This is a starter page. When you replace it, delete `src/main/resources/assets/welcome.css`,
+  * the stylesheet it links, along with it.
+  */
+object Index {
+
+  private val Docs = "https://eezo.io/docs"
+
+  private val BookModel =
+    """package models
+      |
+      |import io.eezo.core.Id
+      |import io.eezo.http.{Form, Resource}
+      |
+      |case class Book(
+      |    id: Id[Book],
+      |    title: String,
+      |    author: String
+      |) derives Form, Resource
+      |""".stripMargin
+
+  private def tutorial(number: Int, name: String, path: String, about: String): Html =
+    li(
+      a(
+        Attrs.href := s"$Docs/$path",
+        span(Attrs.cls := "number", number.toString),
+        span(strong(name), span(about))
+      )
+    )
+
+  def index(request: Request): Response = {
+    val _ = request
+    Response.Ok(
+      Html.doctype ++ html(
+        Attrs.lang := "en",
+        head(
+          meta(Attrs.charset := "utf-8"),
+          meta(Attrs.name := "viewport", Attrs.content := "width=device-width, initial-scale=1"),
+          title("eezo"),
+          link(Attrs.rel := "stylesheet", Attrs.href := Assets.url("welcome.css"))
+        ),
+        body(
+          main(
+            header(
+              p(Attrs.cls := "logo", "eezo"),
+              h1("it works"),
+              p(
+                Attrs.cls := "lead",
+                "Your application is running. This page lives in ",
+                code("src/main/scala/app/Index.scala"),
+                ". With ",
+                code("eezo dev"),
+                " running, change the heading and save, and this tab reloads."
+              ),
+              nav(
+                Attrs.cls := "actions",
+                a(Attrs.cls := "button primary", Attrs.href := s"$Docs/tutorials/getting-started", "Start the tutorial"),
+                a(Attrs.cls := "button", Attrs.href := Docs, "Read the docs")
+              )
+            ),
+            section(
+              h2("Add your first model"),
+              p("Create ", code("src/main/scala/models/Book.scala"), ":"),
+              pre(code(BookModel)),
+              p(
+                "Save it and open ",
+                code("/books"),
+                ": seven CRUD routes from one case class, with the rows in memory until you add a database. ",
+                code("eezo routes"),
+                " lists them."
+              )
+            ),
+            section(
+              h2("Where to go next"),
+              p("Read the tutorials in order the first time."),
+              ol(
+                tutorial(1, "Your first application", "tutorials/getting-started", "Routing, handlers and the dev loop."),
+                tutorial(2, "From a case class to seven routes", "tutorials/first-model", "A model, a Postgres table and a migration."),
+                tutorial(3, "Adding sign in", "tutorials/sign-in", "Users, a login page, and rows each user owns."),
+                tutorial(4, "Deploying to Fly.io", "tutorials/deploy-to-fly", "Ship it with one command, no Dockerfile to write."),
+                tutorial(5, "A live page", "tutorials/a-live-page", "Updates in the browser with no JavaScript of yours.")
+              )
+            ),
+            footer(
+              a(Attrs.href := s"$Docs/how-to", "How-to guides"),
+              a(Attrs.href := s"$Docs/reference", "Reference"),
+              a(Attrs.href := s"$Docs/examples/blog", "Example: a blog"),
+              a(Attrs.href := "https://github.com/Eezo-framework/eezo", "GitHub")
+            )
+          )
+        )
+      )
+    )
+  }
+}
+EOF
+  fi
+
+  write_agents_note "$dir/AGENTS.md"
+
+  echo "created $name at $(cd -- "$dir" 2> /dev/null && pwd) (eezo $EEZO_VERSION, Scala $SCALA_VERSION, sbt $SBT_VERSION)"
+  write_gitignore "$dir/.gitignore"
+  echo
+  echo "next:"
+  [ "$dir" = "." ] || echo "  cd $name"
+  echo "  eezo dev           # serve on :8080, restart on save"
+  [ "$tailwind" -eq 0 ] || echo "                     # the first build fetches the Tailwind CLI once, into ~/.eezo/tools"
+  echo "  eezo routes        # what is mounted"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  "" | -h | --help)
+    usage
+    ;;
+  new)
+    shift
+    scaffold "$@"
+    ;;
+  dev)
+    shift
+    dev "$@"
+    ;;
+  build)
+    need_sbt
+    forward "staging the application" eezoStage
+    ;;
+  deploy)
+    shift
+    deploy "$@"
+    ;;
+  upgrade)
+    upgrade
+    ;;
+  # The schema commands, one namespace forwarded whole: `eezo db sync --apply` is
+  # `run db sync --apply`, and `eezo db` alone is the application's own list of them.
+  # `db freeze` bypasses the spinner: it prompts on destructive changes, and a prompt behind a
+  # spinner is a hang with good intentions.
+  db)
+    need_sbt
+    if [ "${2:-}" = "freeze" ]; then
+      forward_live "run $*"
+    else
+      forward "eezo db ${2:-}" "run $*"
+    fi
+    ;;
+  routes | config | help)
+    need_sbt
+    forward "eezo $cmd" "run $*"
+    ;;
+  status | sync | freeze | migrate | reset | drop | dump | ddl)
+    echo "eezo: the schema commands live under db: eezo db $*" >&2
+    exit 1
+    ;;
+  *)
+    echo "eezo: unknown command '$cmd'" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

@@ -93,6 +93,16 @@ JSON, `Response.Created(value)` answers 201, and a header goes on with `withHead
 Response.Created(book).withHeader("Location", s"/api/books/${book.id.show}")
 ```
 
+A container of models needs nothing more. `Response.Ok(books)` with a `List[Book]` answers a
+JSON array, `[]` when the list is empty, and `request.as[List[Book]]` reads one. A `Seq`, a
+`Vector`, a `Set`, an `Array`, a `Map` and an `Either` work too, also nested, each in the shape
+upickle gives it: a `Map` under `String` keys is a JSON object. `Response.Ok(found)` with an
+`Option[Book]` answers 200 with the book, and 200 with the body `null` when there is none, so a
+handler that wants a 404 throws `NotFound`. A `ReadWriter` you declare wins, for the model and
+for the container. A `Serde` you write for a model gives its shape inside a container too, so a
+field it hides stays hidden in a `List`. A model that is a field of another model still declares
+a `ReadWriter` of its own.
+
 An `api.Request` carries the method, the path, the query, the headers, the body and the path
 parameters, and nothing a browser session would: no session, no flash, no form and no CSRF
 token. A body is read into a model with `request.as[Book]`, which throws the 400 or the 422
@@ -169,6 +179,8 @@ header are the boundary's, which a test through `dispatch` never reaches.
 
 ## What is not here
 
-No `Content-Type` is checked on the way in and no `Accept` is negotiated on the way out: an API
-route reads JSON and answers JSON. There is no pagination, no filtering, no `PATCH` and no bulk
-route. A browser page posting JSON with its session cookie is not an API route.
+No `Content-Type` is checked on the way in and an API route reads no `Accept`: it reads JSON
+and answers JSON, its failures included. A path no route matches is answered as
+`application/problem+json` too, unless the caller names `text/html` in `Accept`. There is no
+pagination, no filtering, no `PATCH` and no bulk route. A browser page posting JSON with its
+session cookie is not an API route.

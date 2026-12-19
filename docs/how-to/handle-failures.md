@@ -17,8 +17,9 @@ throw PayloadTooLarge(limit)
 ```
 
 None of them carries a status. The request boundary picks it and renders eezo's problem page
-with the detail. A derived `show` throws `NotFound` for a missing row; a bad path parameter
-throws `BadRequest` for you.
+with the detail to a browser, a caller that names `text/html` in `Accept`, and the same problem
+as `application/problem+json` to every other caller and on every API route. A derived `show`
+throws `NotFound` for a missing row; a bad path parameter throws `BadRequest` for you.
 
 `NotFound`'s detail always reads `no route matches <path>`. For a 404 with your own wording,
 throw your own exception and map it below.

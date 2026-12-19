@@ -26,7 +26,7 @@ import org.eclipse.jetty.server.Server
   */
 trait ServerFixtures { self: munit.FunSuite =>
 
-  ServerFixtures.quietJetty()
+  ServerFixtures.quietServer()
 
   /** The address every request to the suite's own server goes to, spelled out so that the far end
     * check in [[serving]] and the requests it vouches for agree on it: `localhost` resolves to
@@ -187,6 +187,11 @@ trait ServerFixtures { self: munit.FunSuite =>
   /** A `GET` with no session cookie. */
   protected def get(port: Int, path: String): HttpResponse[String] = send(port, "GET", path, None)
 
+  protected val NamesHtml: (String, String) = "Accept" -> "text/html"
+
+  protected def getPage(port: Int, path: String): HttpResponse[String] =
+    send(port, "GET", path, None, Seq(NamesHtml))
+
   /** The session cookie a response set, read out of `Set-Cookie`. */
   protected def sessionCookie(response: HttpResponse[String]): Option[String] =
     response.headers().allValues("Set-Cookie").asScala.collectFirst {
@@ -242,10 +247,25 @@ object ServerFixtures {
     */
   private val jetty: Logger = Logger.getLogger("org.eclipse.jetty")
 
+  /** The access log's logger, held for the same reason. */
+  private val access: Logger = Logger.getLogger("io.eezo.http.access")
+
   /** Jetty announces every start and stop at `INFO` through `java.util.logging`, the backend the
     * build binds SLF4J to, and a suite starts a server per test: the lines would bury the summary.
     * Only what Jetty warns about reaches the test output. Production logging is untouched, since
-    * this runs in the test JVM alone.
+    * this runs in the test JVM alone. The access log's lines are kept out too, by
+    * [[quietAccessLog]].
     */
-  def quietJetty(): Unit = jetty.setLevel(Level.WARNING)
+  def quietServer(): Unit = {
+    jetty.setLevel(Level.WARNING)
+    quietAccessLog()
+  }
+
+  /** Keeps the access log's line per request out of the test output. The one copy: `live`, `auth`
+    * and the umbrella reach it through their `test->test` dependency on `http`.
+    *
+    * The lines are detached from the console instead of turned down, because suites that read them
+    * add their own handler to the logger, and a level would silence that handler as well.
+    */
+  def quietAccessLog(): Unit = access.setUseParentHandlers(false)
 }

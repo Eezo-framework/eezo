@@ -1,6 +1,11 @@
 package io.eezo.sbt
 
+import java.io.File
+
 import scala.util.matching.Regex
+
+import sbt.nio.file.Glob
+import sbt.nio.file.RecursiveGlob
 
 /** One route written by hand under `app/`, as the generator sees it: text, and nothing else.
   *
@@ -52,11 +57,10 @@ final case class ModelCandidate(fqn: String, source: String)
   * compiler, so the only warning it can raise is the one a text scan can decide, a file that does
   * not define the `def` its name promises. Shadowing and an orphaned form page are properties of
   * the assembled table rather than of any one file, and warn at boot instead.
-  *
-  * This file is compiled against sbt 1 on Scala 2.12 and against sbt 2 on Scala 3, so it stays
-  * inside the subset both accept.
   */
 object RouteGenerator {
+
+  def watched(scalaSource: File): Glob = Glob(scalaSource, RecursiveGlob / "*.scala")
 
   /** The filename to verb table: the seven REST names, with one departure. A custom name calls a
     * `def` of its own name rather than `index`, so object name equals def name for it too. A custom

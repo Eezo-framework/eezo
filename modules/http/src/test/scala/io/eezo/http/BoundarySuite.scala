@@ -103,6 +103,72 @@ class BoundarySuite extends munit.FunSuite {
     }
   }
 
+  test("a caller is a browser when one Accept item is the range text/html with a q above 0") {
+    assert(Boundary.isBrowser(Seq("text/html")))
+    assert(Boundary.isBrowser(Seq("text/html;level=1")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0.001")))
+    assert(Boundary.isBrowser(Seq("Text/Html")))
+    assert(Boundary.isBrowser(Seq(" text/html ;  Q=1 ")))
+    assert(Boundary.isBrowser(Seq("application/json", "text/html")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0", "text/html")))
+  }
+
+  test("a caller is a program when no Accept item names text/html, or each one has q 0") {
+    assert(!Boundary.isBrowser(Seq.empty))
+    assert(!Boundary.isBrowser(Seq("")))
+    assert(!Boundary.isBrowser(Seq("*/*", "text/*", "application/xhtml+xml")))
+    assert(!Boundary.isBrowser(Seq("text/htmlx", "xtext/html", "text/html+json")))
+    assert(!Boundary.isBrowser(Seq("text/html;q=0")))
+    assert(!Boundary.isBrowser(Seq("text/html;q=0.0")))
+    assert(!Boundary.isBrowser(Seq("text/html;q=0.000")))
+    assert(!Boundary.isBrowser(Seq("text/html; Q = 0")))
+    assert(!Boundary.isBrowser(Seq("text/html;level=1;q=0")))
+  }
+
+  test("a malformed Accept never throws, and a q that is not a number keeps the range") {
+    for (
+      accept <- Seq(
+        ";",
+        ",",
+        ",,;;",
+        ";;text/html",
+        "text/html;",
+        "text/html;;",
+        "text/html;=",
+        "text/html;q",
+        "text/html;q=",
+        "text/html;q==0",
+        "text/html;=0",
+        "text/html;q=zero",
+        "text/html;q=0=0",
+        "\u0000",
+        "text/html;q=0,"
+      )
+    ) Boundary.isBrowser(Seq(accept))
+    assert(Boundary.isBrowser(Seq("text/html;q=zero")))
+    assert(Boundary.isBrowser(Seq("text/html;q=")))
+    assert(Boundary.isBrowser(Seq("text/html;q")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0=")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0==")))
+    assert(Boundary.isBrowser(Seq("text/html;q=0=0")))
+    assert(Boundary.isBrowser(Seq("text/html;;")))
+    assert(!Boundary.isBrowser(Seq(";;text/html")))
+  }
+
+  test("an escaped quote does not close the quoted string, so the quote after it does") {
+    assert(Boundary.isBrowser(Seq("application/json;ext=\"a\\\"\",text/html")))
+  }
+
+  test("a comma or a semicolon inside a quoted parameter value separates nothing") {
+    assert(!Boundary.isBrowser(Seq("application/json;ext=\"a,text/html;b\"")))
+    assert(!Boundary.isBrowser(Seq("application/json;ext=\"a\\\",text/html\"")))
+    assert(Boundary.isBrowser(Seq("application/json;ext=\"a,b\", text/html")))
+    assert(Boundary.isBrowser(Seq("text/html;ext=\"a;q=0\"")))
+    assert(!Boundary.isBrowser(Seq("text/html;ext=\"a\";q=0")))
+    assert(Boundary.isBrowser(Seq("text/html;ext=\"unterminated, application/json")))
+    assert(!Boundary.isBrowser(Seq("\"", "\"\\", "application/json;ext=\"unterminated, text/html")))
+  }
+
   test("a stack trace is logged for 500 and above, and never for a client mistake") {
     assert(!Boundary.logsStackTrace(404))
     assert(!Boundary.logsStackTrace(409))

@@ -29,7 +29,7 @@ sbt publishLocalForExample
 ```
 
 Then work from `examples/`. An interactive session is nicer (`sbt`, then the commands without
-quotes), but every command below also works as a one-shot `sbt -batch "..."`.
+quotes), but every command below also works as a one-shot `sbt --server -batch "..."`.
 
 ```bash
 cd examples

@@ -6,6 +6,7 @@ import java.util.logging.LogRecord
 import java.util.logging.Logger
 
 import io.eezo.core.Id
+import io.eezo.core.RequestId
 import io.eezo.core.html.*
 
 /** The one frame every HTML reply comes back in, driven through a booted server, because the frame
@@ -49,7 +50,7 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
     var lines   = Vector.empty[String]
     val handler = new LogHandler {
       override def publish(record: LogRecord): Unit =
-        if (record.getLevel == level && record.getMessage.endsWith(s" $path"))
+        if (record.getLevel == level && record.getMessage.split(' ').contains(path))
           synchronized { lines :+= record.getMessage }
       override def flush(): Unit = ()
       override def close(): Unit = ()
@@ -142,7 +143,9 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
     val cookie = SessionCookie.encode(Session.empty.set("name", "ann"), secret)
     serving(table(page("/")(_ => Response.Ok(p("x")))), layout = greeting) { (_, port) =>
       assert(clue(send(port, "GET", "/", Some(cookie)).body()).contains("<p>ann</p><p>x</p>"))
-      assert(clue(send(port, "GET", "/nope", Some(cookie)).body()).contains("<p>ann</p>"))
+      assert(
+        clue(send(port, "GET", "/nope", Some(cookie), Seq(NamesHtml)).body()).contains("<p>ann</p>")
+      )
       assert(clue(get(port, "/").body()).contains("<p>nobody</p>"))
     }
   }
@@ -150,7 +153,7 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
   test("a 404 off the boundary comes back inside the layout, its status kept") {
     val marked = new Marked
     serving(table(page("/")(_ => Response.Ok(p("x")))), layout = marked) { (_, port) =>
-      val response = get(port, "/nope")
+      val response = getPage(port, "/nope")
       assertEquals(response.statusCode(), 404)
       assert(clue(response.body()).startsWith("<!DOCTYPE html><html><head><title>404 Not Found"))
       assert(clue(response.body()).contains("""<body class="framed"><h1>404 Not Found</h1>"""))
@@ -162,7 +165,14 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
     val routes = table(page("/broken-frame")(_ => Response.Ok(p("x"))))
     val logged = logging(Level.SEVERE, "/broken-frame") {
       serving(routes, layout = failing) { (_, port) =>
-        val response = get(port, "/broken-frame")
+        val response =
+          send(
+            port,
+            "GET",
+            "/broken-frame",
+            None,
+            Seq(RequestId.Header -> "broken-frame-1", NamesHtml)
+          )
         assertEquals(response.statusCode(), 500)
         assertEquals(
           response.body(),
@@ -174,14 +184,15 @@ class LayoutSuite extends munit.FunSuite with ServerFixtures with ResourceFixtur
         )
       }
     }
-    assertEquals(logged, Vector("500 on /broken-frame"))
+    assertEquals(logged, Vector("500 on /broken-frame request_id=broken-frame-1"))
   }
 
   test("a request that cannot be read is answered in the plain frame, whatever the layout") {
     val marked = new Marked
     serving(table(page("/")(_ => Response.Ok(p("x")))), maxBodySize = 4, layout = marked) {
       (_, port) =>
-        val response = send(port, "POST", "/", None, form = Some("far more than four bytes"))
+        val response =
+          send(port, "POST", "/", None, Seq(NamesHtml), form = Some("far more than four bytes"))
         assertEquals(response.statusCode(), 413)
         assert(
           clue(response.body()).startsWith(

@@ -1,6 +1,6 @@
 # `sbt-eezo` is cross built for sbt 1 and sbt 2 from one source
 
-**Status:** accepted
+**Status:** superseded by [ADR 0018](0018-sbt-eezo-is-built-for-sbt-2-alone.md)
 
 `modules/sbt-plugin` is a single source tree compiled twice, on the sbt 1 axis with Scala 2.12.21 and on the sbt 2 axis with Scala 3.8.4, and published under two artifactIds, `sbt-eezo_2.12_1.0` and `sbt-eezo_sbt2_3`. The two names are what makes the decision cheap: adding an axis creates a coordinate and dropping one removes a coordinate, and neither breaks resolution for anything that already resolves, so this is reversible in both directions rather than a promise eezo has to defend forever. The mechanism is a `crossScalaVersions` pair and a `pluginCrossBuild / sbtVersion` match applied to this project alone, and `+publishSigned`, which `ci-release` already runs, resolves each project's own `crossScalaVersions`, so the nine framework modules still publish once at 3.9.0 while the plugin publishes twice. The module carries none of eezo's build settings and none of eezo's modules: on the classpath a project that installs the plugin actually sees, it depends on sbt and the standard library, and on nothing else. Test scope is exempt from that rule, since a `Test` dependency never reaches the classpath of a project that merely installs the plugin; it is discussed under Consequences.
 

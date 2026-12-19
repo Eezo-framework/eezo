@@ -22,8 +22,8 @@ libraryDependencies ++= Seq(
   // CommonMark, parsed to an AST the site walks into eezo's own `Html` nodes. The one third party
   // dependency of the site, and one the framework does not take: two small jars, no transitive
   // dependency, BSD licensed.
-  "org.commonmark" % "commonmark"                % "0.32.0",
-  "org.commonmark" % "commonmark-ext-gfm-tables" % "0.32.0",
+  "org.commonmark" % "commonmark"                % "0.33.0",
+  "org.commonmark" % "commonmark-ext-gfm-tables" % "0.33.0",
   // highlight.js, the browser bundle, for the code blocks. `Provided`: the generator below takes
   // the three files the pages load out of the jar at build time, so the jar itself never ships.
   "org.webjars"    % "highlightjs" % HighlightJs % Provided,
@@ -57,8 +57,10 @@ repoRoot := baseDirectory.value.getParentFile
 // files from its own jar, where the generator below put them. `eezoDev` forks with these options
 // too, because the plugin inherits `Compile / run / javaOptions`.
 Compile / run / javaOptions += s"-Dsite.root=${repoRoot.value}"
-Compile / run / forkOptions := (Compile / run / forkOptions).value
-  .withWorkingDirectory(baseDirectory.value)
+// `Def.uncached`, because sbt 2 caches the result of a task and `ForkOptions` has no serialiser.
+Compile / run / forkOptions := Def.uncached {
+  (Compile / run / forkOptions).value.withWorkingDirectory(baseDirectory.value)
+}
 
 Test / fork := true
 Test / javaOptions += s"-Dsite.root=${repoRoot.value}"
@@ -106,7 +108,10 @@ Compile / resourceGenerators += Def.task {
   * than committed, so a version bump is one line above.
   */
 Compile / resourceGenerators += Def.task {
-  val jar = (Compile / dependencyClasspath).value.files
+  // sbt 2 hands out virtual file references on the classpath; the converter turns one into a path.
+  val converter = fileConverter.value
+  val jar       = (Compile / dependencyClasspath).value
+    .map(entry => converter.toPath(entry.data).toFile)
     .find(_.getName.startsWith("highlightjs-"))
     .getOrElse(sys.error("the highlight.js webjar is not on the compile classpath"))
   val out    = (Compile / resourceManaged).value / "assets" / "hljs"

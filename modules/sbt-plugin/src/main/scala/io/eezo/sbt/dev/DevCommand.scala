@@ -49,8 +49,8 @@ private[sbt] object DevCommand {
 
   def clientRefusal(channel: Option[String]): String =
     s"[eezo dev] $Name runs on sbt's own terminal, and this sbt is a client of a server " +
-      s"(channel ${channel.getOrElse("?")}). Run `eezo dev`, or `sbt --server $Name` on an " +
-      s"sbt 2 project; `$Name --once` builds, starts and stops from anywhere."
+      s"(channel ${channel.getOrElse("?")}). Run `eezo dev`, or `sbt --server $Name`; " +
+      s"`$Name --once` builds, starts and stops from anywhere."
 
   def terminalRefusal: String =
     s"[eezo dev] $Name needs a terminal to draw on. `$Name --plain` runs the same loop " +

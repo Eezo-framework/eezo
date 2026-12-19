@@ -43,7 +43,7 @@ build names a Config class.
 | `db ddl [--json]` | database layer | | prints the full DDL, one statement per line |
 | `build` | launcher | | stages `target/eezo/stage/` |
 | `deploy [--app <name>] [--target fly]` | launcher | the Fly CLI | builds, deploys, migrates, waits for health |
-| `upgrade` | launcher | Maven Central | moves the command line, what `new` scaffolds, and the project in the current directory to the latest release |
+| `upgrade` | launcher | Maven Central | moves the command line, what `new` scaffolds, and the project in the current directory to the latest release, with the sbt version of the project when the release needs a later sbt |
 | `help` | both layers | | the command table |
 
 `--project <id>` is accepted on `dev`, `build`, `routes`, `config`, `db` and `help`, when the
@@ -165,8 +165,23 @@ the command's answer and not a build failure:
   off Maven Central: the latest release from the artifact's metadata, the Scala version from
   the release's POM, and the JDK floor and sbt version from two properties the POM carries.
   `upgrade` runs the installer again and then rewrites the versions in the `build.sbt` and
-  `project/plugins.sbt` of the current directory, when they name an eezo artifact. In a
-  checkout of the repository, `.eezo-version` at its root wins, written by
+  `project/plugins.sbt` of the current directory, when they name an eezo artifact. It also sets
+  the `sbt.version` of `project/build.properties` to the recorded `sbt.version`, when the
+  application is on an older sbt line than the release, 2.0 against 2.1 for example. It never
+  lowers an `sbt.version`, and it moves none when the release itself is on sbt 1. It never
+  lowers an eezo version either: the installer run alone in an application directory with an
+  older pinned release, `EEZO_VERSION=0.4.2` for an application on 0.5.0, stops with exit code 1
+  and leaves the application as it is, so that an older launcher that ran the installer stops
+  too, and does not move the application to that release itself. A project that reads its eezo
+  version from `EezoVersion.value`, set in `project/project/EezoVersion.scala` as the site does,
+  has no quoted version for it to rewrite. When that file pins an older release, `upgrade` and the installer stop with exit code
+  1 before they touch `project/build.properties`, and name the file and the release to set
+  by hand; run `eezo upgrade-project` again after that edit. When the plugin line takes its
+  version from a value that is no literal in that file, a system property for example, they
+  cannot tell which release the project is on: they stop with exit code 1, leave the project
+  as it is, and name the eezo version and the `sbt.version` to set by hand. A declaration
+  that runs over several lines is read as one, and a comment is never read or rewritten. It prints one line for each file it changes. In a checkout of the repository, `.eezo-version` at its root
+  wins, written by
   `sbt publishLocalForExample` with the locally published version, and `sbt.version` comes from
   `examples/project/build.properties`; `upgrade` refuses to run there.
 - **`~/.eezo/tools/`** is the sbt plugin's rather than the launcher's: the tools it fetches,
@@ -175,8 +190,9 @@ the command's answer and not a build failure:
   the version file.
 - **`SBT_OPTS`**, to which it appends `--enable-native-access=ALL-UNNAMED
   --sun-misc-unsafe-memory-access=allow`, so sbt's own JVM prints no native-access warnings.
-  The forwarded commands run sbt with `-error -batch`, so only compile errors and the
-  application's output reach the terminal. `dev` runs it with `--server -error` and the terminal
+  The forwarded commands run sbt with `--server -error -batch`, so only compile errors and the
+  application's output reach the terminal. With `--server`, each call is one sbt that exits and
+  leaves no server running. `dev` runs it with `--server -error` and the terminal
   attached, `-Dsbt.supershell=false` added so that sbt draws no progress while the build loads,
   since the console needs the keyboard and draws the screen itself (once running, the console
   keeps sbt's progress off on its own, so a bare `sbt eezoDev` is clean too); `--server` is what

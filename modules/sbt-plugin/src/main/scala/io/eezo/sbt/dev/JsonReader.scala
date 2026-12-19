@@ -1,15 +1,5 @@
 package io.eezo.sbt.dev
 
-/** A JSON value and a reader for it, the plugin's own.
-  *
-  * The plugin cannot depend on `eezo-core`, which has the framework's `Json`: an sbt plugin is on
-  * the build's classpath, not the application's, and is compiled for Scala 2.12 as well as 3. So
-  * this is the reader the console uses on what the application writes, through `--json` and the
-  * marker lines, and it is as small as that job: the documented shapes in `docs/reference/cli.md`
-  * are objects, arrays, strings, integers, booleans and null, and nothing else is accepted.
-  *
-  * Read, never written: nothing in the plugin produces JSON.
-  */
 private[sbt] sealed trait JValue {
 
   /** Field `name` of an object, `JNull` for anything else so a chain of lookups never throws. */

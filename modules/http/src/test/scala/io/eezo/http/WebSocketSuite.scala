@@ -2,6 +2,7 @@ package io.eezo.http
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -88,7 +89,13 @@ class WebSocketSuite extends munit.FunSuite with ServerFixtures {
     * Written over a bare socket because Jetty's client keeps a refused handshake's body to itself,
     * and the body is what a person sees when they open a socket URL in a browser by hand.
     */
-  private def refusalBody(port: Int, path: String): String = {
+  private def refusalBody(port: Int, path: String): String = refusalOf(port, path, Nil)._2
+
+  private def refusalOf(
+      port: Int,
+      path: String,
+      extra: Seq[String]
+  ): (Vector[String], String) = {
     val socket = new java.net.Socket(Loopback, port)
     try {
       socket.setSoTimeout(5000)
@@ -96,7 +103,8 @@ class WebSocketSuite extends munit.FunSuite with ServerFixtures {
       out.write(
         (s"GET $path HTTP/1.1\r\nHost: localhost:$port\r\nUpgrade: websocket\r\n" +
           "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
-          "Sec-WebSocket-Version: 13\r\n\r\n").getBytes(StandardCharsets.US_ASCII)
+          "Sec-WebSocket-Version: 13\r\n" + extra.map(_ + "\r\n").mkString + "\r\n")
+          .getBytes(StandardCharsets.US_ASCII)
       )
       out.flush()
       val in      = new java.io.DataInputStream(socket.getInputStream)
@@ -120,7 +128,7 @@ class WebSocketSuite extends munit.FunSuite with ServerFixtures {
         .getOrElse(fail(s"the refused upgrade at $path carried no length: $headers"))
       val bytes = new Array[Byte](length)
       in.readFully(bytes)
-      new String(bytes, StandardCharsets.UTF_8)
+      (headers, new String(bytes, StandardCharsets.UTF_8))
     } finally socket.close()
   }
 
@@ -259,6 +267,21 @@ class WebSocketSuite extends munit.FunSuite with ServerFixtures {
               "</head><body><h1>404 Not Found</h1>"
           )
         )
+    }
+  }
+
+  test("a refused upgrade is the page whatever Accept says, and varies on nothing") {
+    servingSockets(RouteTable(Seq(Route.Ws(PathPattern.parse("/live"), _ => new WsListener {})))) {
+      (_, port) =>
+        for (accept <- Seq("Accept: application/json", "Accept: */*")) {
+          val (headers, body) = refusalOf(port, "/nope", Seq(accept))
+          assert(clue(body).startsWith("<!DOCTYPE html>"), accept)
+          assert(
+            headers.exists(_.toLowerCase(Locale.ROOT).startsWith("content-type: text/html")),
+            clue(headers)
+          )
+          assert(!headers.exists(_.toLowerCase(Locale.ROOT).startsWith("vary:")), clue(headers))
+        }
     }
   }
 

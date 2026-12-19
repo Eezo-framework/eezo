@@ -1,8 +1,9 @@
 package io.eezo.json.upickle
 
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 
-import scala.compiletime.{summonFrom, summonInline}
+import scala.compiletime.{erasedValue, summonFrom, summonInline}
 import scala.deriving.Mirror
 import scala.reflect.ClassTag
 
@@ -17,8 +18,8 @@ import _root_.upickle.core.{
   TraceVisitor,
   Visitor
 }
-import _root_.upickle.default.{ReadWriter, macroRW, readwriter}
-import ujson.Readable
+import _root_.upickle.default.{ReadWriter, Reader, Writer, macroRW, readwriter}
+import ujson.{BytesRenderer, JsVisitor, ParsingFailedException, Readable}
 
 import io.eezo.core.Id
 import io.eezo.http.api.Serde
@@ -32,47 +33,149 @@ given idReadWriter[A]: ReadWriter[Id[A]] =
 
 /** The [[io.eezo.http.api.Serde]] of any model, through upickle.
   *
-  * The author's own `ReadWriter` wins when one is in scope, so a model that already crosses the
-  * wire in a shape of its own keeps it; otherwise a case class has one derived, so a flat model
-  * needs no `derives` clause to be a payload. Derivation reaches no further than that one case
-  * class: each of its fields needs a `ReadWriter` of its own, and so does the model when it sits
-  * inside a `List` or an `Option`. Only a case class is derived because `List` and `Option` are
-  * sums of the standard library too, and deriving them would end in an error about `::` or `Some`
-  * rather than the collection the author wrote; anything else is asked for as an instance, so the
-  * compiler's message names the type at the summon site. Inline because both questions can only be
-  * asked where the model is known: neither the instance nor the `Mirror` and `ClassTag` derivation
-  * needs resolves for an abstract `A`.
+  * The author's own `ReadWriter` wins when one is in scope, for a model and for a container of
+  * models, so a type that already crosses the wire in a shape of its own keeps it. Otherwise a case
+  * class has one derived, so a flat model needs no `derives` clause to be a payload. A container of
+  * such a model is served too, also when containers nest: an `Option`, an `Either`, an `Array`, a
+  * `Map` and each other collection that upickle writes. Upickle's own instance of the container
+  * gives the shape, so a `List[Book]` is a JSON array, an `Option[Book]` is the book or `null`, and
+  * a `Map[String, Book]` is a JSON object.
   *
-  * Imported, so it sits in the caller's lexical scope and is found before any `Serde` in a model's
-  * companion. An application that writes its own `Serde` for one model brings it into scope at a
-  * nearer level than this import for it to win.
+  * Derivation reaches no further than the one case class: each of its fields needs a `ReadWriter`
+  * of its own, so a model that is a field of another model still declares one. When an instance is
+  * missing, the compiler's message names the type that needs it at the place where the `Serde` is
+  * summoned.
+  *
+  * Imported, it is found before any `Serde` in a model's companion. An application that writes its
+  * own `Serde` for one model and brings it into scope, by a given or an import at any level, has
+  * that `Serde` win over this one, for the model and for each element of that type in a container:
+  * a `List[Book]` is then a JSON array of what the `Serde` of `Book` writes, and each element is
+  * read by that `Serde`. Inside a container the `Serde` of an element wins over a `ReadWriter` of
+  * the element too, and a `ReadWriter` of the container itself wins over both. A `Serde` whose
+  * model sits in a container must write JSON text: the adapter throws an `IllegalStateException`
+  * when it writes other text.
   */
-inline given serde[A]: Serde[A] = summonFrom {
-  case rw: ReadWriter[A]         => adapt(rw)
-  case given Mirror.ProductOf[A] =>
-    summonFrom {
-      case given ClassTag[A] => adapt(macroRW[A])
-      case _                 => adapt(summonInline[ReadWriter[A]])
+inline given serde[A]: Serde[A] = adapt(resolved[A, A *: EmptyTuple])
+
+private type Same[X, Y] <: Boolean = X match {
+  case Y =>
+    Y match {
+      case X => true
+      case _ => false
     }
-  case _ => adapt(summonInline[ReadWriter[A]])
+  case _ => false
 }
 
-/** The one place the inline given hands off to compiled code, so the class behind it is compiled
-  * once rather than copied into every call site, and stays out of the public API: an application
-  * writes `serde`, never this.
-  */
+private type Met[Seen <: Tuple, E] <: Boolean = Seen match {
+  case EmptyTuple => false
+  case h *: t     =>
+    Same[h, E] match {
+      case true  => true
+      case false => Met[t, E]
+    }
+}
+
+private inline def resolved[A, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: (A <:< Null) => summonInline[ReadWriter[A]]
+  case _               =>
+    inline erasedValue[A] match {
+      case _: Option[e]          => single[A, e, Seen]
+      case _: Either[Nothing, r] => sided[A, r, Seen]
+      case _: Either[l, Nothing] => sided[A, l, Seen]
+      case _: Either[l, r]       => paired[A, l, r, Seen]
+      case _: Array[e]           => single[A, e, Seen]
+      case _                     => derived[A, Seen]
+    }
+}
+
+private inline def derived[A, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case given Mirror.ProductOf[A] =>
+    summonFrom {
+      case rw: ReadWriter[A] => rw
+      case given ClassTag[A] => macroRW[A]
+      case _                 => summonInline[ReadWriter[A]]
+    }
+  case _ =>
+    inline erasedValue[A] match {
+      case _: scala.collection.Map[k, v] => paired[A, k, v, Seen]
+      case _: Iterable[e]                => single[A, e, Seen]
+      case _                             => summonInline[ReadWriter[A]]
+    }
+}
+
+private inline def single[A, E, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: ReadWriter[E] => around[A, E](element[E, Seen])
+  case _                =>
+    summonFrom {
+      case rw: ReadWriter[A] => rw
+      case _                 => around[A, E](element[E, Seen])
+    }
+}
+
+private inline def sided[A, E, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: ReadWriter[E] => wrapped[A, E, Seen](element[E, Seen])
+  case _                =>
+    summonFrom {
+      case rw: ReadWriter[A] => rw
+      case _                 => wrapped[A, E, Seen](element[E, Seen])
+    }
+}
+
+private inline def paired[A, K, V, Seen <: Tuple]: ReadWriter[A] = summonFrom {
+  case _: ReadWriter[K] =>
+    summonFrom {
+      case _: ReadWriter[V] => between[A, K, V](element[K, Seen], element[V, Seen])
+      case _                =>
+        summonFrom {
+          case rw: ReadWriter[A] => rw
+          case _                 => between[A, K, V](element[K, Seen], element[V, Seen])
+        }
+    }
+  case _ =>
+    summonFrom {
+      case rw: ReadWriter[A] => rw
+      case _                 => between[A, K, V](element[K, Seen], element[V, Seen])
+    }
+}
+
+private inline def element[E, Seen <: Tuple]: ReadWriter[E] = summonFrom {
+  case serde: Serde[E]            => readWriter(serde)
+  case _: (Met[Seen, E] =:= true) => summonInline[ReadWriter[E]]
+  case _                          => resolved[E, E *: Seen]
+}
+
+private def readWriter[E](serde: Serde[E]): ReadWriter[E] = serde match {
+  case own: UpickleSerde[E] => own.rw
+  case other => ReadWriter.join(using Reader.Delegate(ElementReader(other)), ElementWriter(other))
+}
+
+private inline def around[A, E](element: ReadWriter[E]): ReadWriter[A] = {
+  object within {
+    given ReadWriter[E]          = element
+    val container: ReadWriter[A] = summonInline[ReadWriter[A]]
+  }
+  within.container
+}
+
+private inline def wrapped[A, E, Seen <: Tuple](element: ReadWriter[E]): ReadWriter[A] = {
+  object within {
+    given ReadWriter[E]          = element
+    val container: ReadWriter[A] = derived[A, Seen]
+  }
+  within.container
+}
+
+private inline def between[A, K, V](first: ReadWriter[K], second: ReadWriter[V]): ReadWriter[A] = {
+  object within {
+    given ReadWriter[K]          = first
+    val container: ReadWriter[A] = around[A, V](second)
+  }
+  within.container
+}
+
 private def adapt[A](rw: ReadWriter[A]): Serde[A] = UpickleSerde(rw)
 
-/** A `ReadWriter` seen through the seam. It answers `Either` and throws nothing of eezo's: the HTTP
-  * status a failure earns is `http`'s decision, and an adapter that threw would make it twice.
-  *
-  * A JSON number becomes an `Int` or a `Long` the way upickle's own readers make it: a fraction is
-  * dropped, a quoted number is read, and a number past the range of an `Int` wraps. Strict readers
-  * would need an upickle `Api` of eezo's, whose `ReadWriter` is a type apart from the one an author
-  * writes, so the author's instance would stop winning; a model that must refuse such a number says
-  * so in a `ReadWriter` of its own.
-  */
-private final class UpickleSerde[A](rw: ReadWriter[A]) extends Serde[A] {
+private final class UpickleSerde[A](val rw: ReadWriter[A]) extends Serde[A] {
 
   def serialize(value: A): String = _root_.upickle.default.write(value)(using rw)
 
@@ -82,36 +185,18 @@ private final class UpickleSerde[A](rw: ReadWriter[A]) extends Serde[A] {
   def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, A] =
     parsed(body).flatMap(_ => fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap)))
 
-  /** Whether the body is JSON at all, checked on its own before any reading, so that which step
-    * failed is what tells a body that was never JSON from one that was and did not fit, rather than
-    * which exception the library happened to wrap. Nothing is built: the parser walks the bytes
-    * with a stack of its own, so a body nested past any model costs no thread stack.
-    */
   private def parsed(body: Array[Byte]): Either[Serde.Failure, Unit] =
     traced(
       TraceVisitor.withTrace(true, NoOpVisitor)(Readable.fromByteArray(body).transform(_))
     ).left
       .map(Serde.Failure.Malformed(_))
 
-  /** The body read into the model straight from its bytes. Through no `ujson.Value` in between,
-    * because that tree holds every number as a `Double`, so a `Long` past 2^53 would come back
-    * changed, and reading it back walks the tree by recursion, which a deeply nested body turns
-    * into a `StackOverflowError` no `Either` can hold.
-    *
-    * The reader goes through [[NoNulls]] because upickle takes a JSON `null` for the model and for
-    * any of its fields, which no handler is written to receive.
-    */
   private def fitted(body: Array[Byte], model: Visitor[Any, A]): Either[Serde.Failure, A] =
     traced(
       TraceVisitor.withTrace(true, NoNulls(model))(Readable.fromByteArray(body).transform(_))
     ).left
       .map(Serde.Failure.Unfit(_))
 
-  /** upickle reports a failure as the JSON path, with the complaint as its cause, and both go in
-    * the one reason, so a client learns what was wrong and where. A complaint the model raised
-    * leaves out the byte offset the parser adds to it, because the path already says where, in
-    * words a client can act on.
-    */
   private def traced[B](reading: => B): Either[String, B] =
     try Right(reading)
     catch {
@@ -124,16 +209,50 @@ private final class UpickleSerde[A](rw: ReadWriter[A]) extends Serde[A] {
     }
 }
 
-/** A model's reader with every field eezo decided put under its name as the body streams through
-  * it, each as the text its key has on the wire.
-  *
-  * On the way past rather than by editing a parsed tree, for the same reasons the body is never
-  * parsed into one: numbers stay exact and nesting costs no thread stack. Whatever the body carried
-  * under a decided name is skipped unread, as often as it names it, and the decided values go in
-  * last, so a body that said nothing there reads the same as one that said something else. A name
-  * is compared after the parser has undone its escapes, so no spelling of it gets through. Anything
-  * but an object at the top goes to the model untouched, which refuses it in its own words.
-  */
+private final class ElementReader[E](serde: Serde[E]) extends JsVisitor[Any, E] {
+
+  private def text: JsVisitor[Any, ByteArrayOutputStream] =
+    BytesRenderer().asInstanceOf[JsVisitor[Any, ByteArrayOutputStream]]
+
+  private def read(body: ByteArrayOutputStream): E = serde.deserialize(body.toByteArray) match {
+    case Right(value)                       => value
+    case Left(Serde.Failure.Malformed(why)) => throw Abort(why)
+    case Left(Serde.Failure.Unfit(why))     => throw Abort(why)
+  }
+
+  def visitArray(length: Int, index: Int): ArrVisitor[Any, E] =
+    Visitor.MapArrContext(text.visitArray(length, index), read)
+
+  def visitJsonableObject(length: Int, index: Int): ObjVisitor[Any, E] =
+    Visitor.MapObjContext(text.visitJsonableObject(length, index), read)
+
+  def visitNull(index: Int): E = read(text.visitNull(index))
+
+  def visitFalse(index: Int): E = read(text.visitFalse(index))
+
+  def visitTrue(index: Int): E = read(text.visitTrue(index))
+
+  def visitFloat64StringParts(s: CharSequence, decIndex: Int, expIndex: Int, index: Int): E =
+    read(text.visitFloat64StringParts(s, decIndex, expIndex, index))
+
+  def visitString(s: CharSequence, index: Int): E = read(text.visitString(s, index))
+}
+
+private final class ElementWriter[E](serde: Serde[E]) extends Writer[E] {
+
+  def write0[V](out: Visitor[?, V], value: E): V = {
+    val text = serde.serialize(value)
+    try Readable.fromString(text).transform(out)
+    catch {
+      case notJson: ParsingFailedException =>
+        throw IllegalStateException(
+          s"a Serde wrote text that is not JSON, so no container can hold it: $text",
+          notJson
+        )
+    }
+  }
+}
+
 private final class Decided[A](model: Visitor[Any, A], decided: Map[String, String])
     extends Visitor.Delegate[Any, A](model) {
 
@@ -173,16 +292,6 @@ private final class Decided[A](model: Visitor[Any, A], decided: Map[String, Stri
   }
 }
 
-/** A reader that refuses a JSON `null` wherever the reader it wraps would turn it into a Scala
-  * `null`, at the top and in every field and element below it.
-  *
-  * upickle's own readers take `null` for a `String`, a key or a decimal and hand it on as a `null`,
-  * and for an `Int` they hand on a boxed `null` that unboxes to `0`, so a client that sent nothing
-  * would be read as having sent something, and the handler would meet the `null` later as a 500
-  * rather than the client hearing a 422 now. A reader that gives `null` a meaning of its own, as an
-  * `Option` reads it as `None`, keeps it: only a `null` that came out as `null` is refused, and at
-  * its own path, because the refusal is raised inside the trace.
-  */
 private final class NoNulls[T, J](model: Visitor[T, J]) extends Visitor.Delegate[T, J](model) {
 
   override def visitNull(index: Int): J = {

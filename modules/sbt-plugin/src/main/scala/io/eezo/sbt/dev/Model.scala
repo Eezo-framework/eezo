@@ -1,13 +1,5 @@
 package io.eezo.sbt.dev
 
-/** The console's whole state, immutable, and [[Update]], the one function that moves it.
-  *
-  * Nothing here knows about sbt, a terminal, a process or a thread: the model is a value, an event
-  * is a value, and `update` answers a new model and the effects the command should run. That is
-  * what makes the console's behaviour testable in a plain suite on both axes, and what keeps the
-  * threads honest: they enqueue events, and one loop applies them.
-  */
-
 private[sbt] sealed trait BuildState
 
 private[sbt] object BuildState {

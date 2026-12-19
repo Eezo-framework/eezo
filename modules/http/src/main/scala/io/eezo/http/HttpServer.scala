@@ -7,6 +7,7 @@ import java.util.concurrent.TimeoutException
 
 import scala.jdk.CollectionConverters.*
 
+import io.eezo.core.RequestId
 import io.eezo.core.html.Html
 import org.eclipse.jetty.http.HttpException
 import org.eclipse.jetty.server.Handler as JettyHandler
@@ -15,6 +16,7 @@ import org.eclipse.jetty.server.Request as JettyRequest
 import org.eclipse.jetty.server.Response as JettyResponse
 import org.eclipse.jetty.server.Server
 import org.eclipse.jetty.server.ServerConnector
+import org.eclipse.jetty.server.handler.ErrorHandler
 import org.eclipse.jetty.server.handler.GracefulHandler
 import org.eclipse.jetty.util.Callback
 import org.eclipse.jetty.util.thread.VirtualThreadPool
@@ -241,6 +243,7 @@ private[eezo] object HttpServer {
     val graceful = new GracefulHandler(upgrade)
     graceful.setShutdownIdleTimeout(shutdownIdleTimeout(config.dev).toMillis)
     server.setHandler(graceful)
+    server.setErrorHandler(new KeepingRequestId)
     server.setStopTimeout(StopTimeout.toMillis)
 
     announce(routes, config)
@@ -272,22 +275,18 @@ private[eezo] object HttpServer {
       println(DevMarkers.line("routes", cli.RenderJson.routesJson(cli.Commands.routes(routes))))
   }
 
-  /** The page a failure is answered with, for a browser route, a refused request and a refused
-    * upgrade alike, so that a 500 out of an endpoint is logged exactly as one out of a handler is.
-    */
   private def answer(failure: Throwable, path: String, config: HttpConfig): Response =
     Boundary.toResponse(resolved(failure, path, config))
 
-  /** What a failure out of an API route's handler is answered with: the same resolution and the
-    * same log line as [[answer]], rendered for a program. A function of its own rather than a flag
-    * on `answer`, so that every other caller, the refused upgrade among them, keeps the page
-    * without having to say so.
-    */
   private def answerProgram(failure: Throwable, path: String, config: HttpConfig): Response =
     Boundary.toProblemJson(resolved(failure, path, config))
 
   /** Resolved once: the log decision and the response both read off this single value, rather than
     * each re-matching the failure to ask its own question of it.
+    *
+    * The line ends in `request_id=` like the access log. The id is what someone who saw the error
+    * page can quote, and this line holds the stack trace; under traffic the path alone wouldn't
+    * single out their failure.
     */
   private def resolved(
       failure: Throwable,
@@ -295,8 +294,10 @@ private[eezo] object HttpServer {
       config: HttpConfig
   ): Boundary.Resolution = {
     val resolution = Boundary.resolve(failure, path, config)
-    if (Boundary.logsStackTrace(resolution.problem.status))
-      log.log(System.Logger.Level.ERROR, s"${resolution.problem.status} on $path", failure)
+    if (Boundary.logsStackTrace(resolution.problem.status)) {
+      val named = RequestId.current.fold("")(id => s" request_id=$id")
+      log.log(System.Logger.Level.ERROR, s"${resolution.problem.status} on $path$named", failure)
+    }
     resolution
   }
 
@@ -318,40 +319,67 @@ private[eezo] object HttpServer {
   private def creator(routes: RouteTable, config: HttpConfig): WebSocketCreator =
     (request: ServerUpgradeRequest, response: ServerUpgradeResponse, callback: Callback) => {
       val path = JettyRequest.getPathInContext(request)
+      val id   = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
 
-      // The reload endpoint is asked first, before the user's table, so no route can shadow it, no
-      // mount rewrites it, and it never appears in the boot listing. `Reload` owns the dev gate.
-      // A refusal is not a page an application serves, so it keeps eezo's own document and never
-      // meets the application's layout, which could only read a handshake as if it were a page.
-      def refuse(failure: Throwable): Null = {
-        val refusal = answer(failure, path, config)
-        write(response, refusal.copy(body = refusal.body.mapHtml(Layout.plainly)), callback)
-        null
-      }
+      // The handshake's line is written once its response is sent: the `101` Jetty writes after
+      // this returns a listener, or the refusal below. A client that disconnects before either
+      // goes out is logged as a failure. The socket itself leaves no line.
+      val noted = AccessLog.Noted(id, request.getMethod)
+      request.setAttribute(NotedAttribute, noted)
+      if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, noted)
 
-      try
-        Reload
-          .listenerFor(path, config)
-          .orElse {
-            routes.dispatchWs(path).map { (route, params) =>
-              // The table names the current user on the upgrade after the session has been read
-              // and before the endpoint is built, which is the only order that works: the naming
-              // reads `request.session`, so running it first would make every upgrade anonymous
-              // with nothing to say so, and running it after the endpoint would be too late for
-              // the endpoint to read.
-              route.endpoint(
-                routes.identify(
-                  readHandshake(
-                    requestOf(request, Method.GET, path, Array.emptyByteArray, params),
-                    config.secret
+      // Like an HTTP request, the handshake runs under its id: a guard or an endpoint can read it
+      // with `RequestId.current`, and the error line of a refusal that is a 5xx names it. A line
+      // they log themselves names it only if they put it there. The socket runs on its own threads
+      // and has no id.
+      RequestId.within(id) {
+        // The reload endpoint is asked first, before the user's table, so no route can shadow it,
+        // no mount rewrites it, and it never appears in the boot listing. `Reload` owns the dev
+        // gate. A refusal is not a page an application serves, so it keeps eezo's own document and
+        // never meets the application's layout, which could only read a handshake as if it were a
+        // page.
+        def refuse(failure: Throwable): Null = {
+          val refusal = answer(failure, path, config)
+          write(
+            response,
+            refusal.copy(body = refusal.body.mapHtml(Layout.plainly)),
+            noted,
+            callback
+          )
+          null
+        }
+
+        // Jetty writes the `101` after this returns, so the id goes on its headers now.
+        def accept(listener: JettyListener): JettyListener = {
+          response.getHeaders.put(RequestId.Header, id)
+          listener
+        }
+
+        try
+          Reload
+            .listenerFor(path, config)
+            .orElse {
+              routes.dispatchWs(path).map { (route, params) =>
+                noted.route = Some(route.pattern.render)
+                // The table names the current user on the upgrade after the session has been read
+                // and before the endpoint is built, which is the only order that works: the naming
+                // reads `request.session`, so running it first would make every upgrade anonymous
+                // with nothing to say so, and running it after the endpoint would be too late for
+                // the endpoint to read.
+                route.endpoint(
+                  routes.identify(
+                    readHandshake(
+                      requestOf(request, Method.GET, path, Array.emptyByteArray, params),
+                      config.secret
+                    )
                   )
                 )
-              )
+              }
             }
-          }
-          .map(new JettyListener(_))
-          .getOrElse(refuse(NotFound(path)))
-      catch { case failure: Throwable => refuse(failure) }
+            .map(listener => accept(new JettyListener(listener)))
+            .getOrElse(refuse(NotFound(path)))
+        catch { case failure: Throwable => refuse(failure) }
+      }
     }
 
   /** The handshake's request with its session read, minus the flash.
@@ -366,29 +394,6 @@ private[eezo] object HttpServer {
     carried.copy(session = carried.session.copy(delivered = Map.empty))
   }
 
-  /** eezo's HTTP handler: one completion site, reached unconditionally.
-    *
-    * `readRequest` has a `try` of its own because it is what throws `PayloadTooLarge` and
-    * `NotImplemented`, and a request it refuses is one there is no request to frame for, so its
-    * error page goes out in eezo's plain frame whatever the application's layout. The route and
-    * then the frame each run under a `try` that answers through the boundary; the plain frame and
-    * `Boundary.errorResponse` are total by construction, so the last answer has nothing left to
-    * throw; and `write` is the only function in eezo that touches Jetty's `Callback`. `handle`
-    * always returns `true`, because an unmatched route throws `NotFound` here rather than falling
-    * through to Jetty's own error page.
-    *
-    * The layout is handed the request with its session read, whatever the route was, so that a
-    * frame can show who is signed in on a page, an API reply or a 404 alike. Reading the cookie has
-    * no effect of its own: only `SessionCookie.write` sends one back.
-    *
-    * The session cookie is read and written here, once, on the success path of a browser route: the
-    * session the response names, or else the one the request carried into the handler, and only
-    * when it differs from what arrived. An API route neither reads nor writes it, so the route is
-    * matched before the cookie is read. Dispatch mints a CSRF token into a session that has none,
-    * so a first visit differs and writes one `Set-Cookie` even when the handler names no session. A
-    * failure that reached the boundary writes no cookie, so an error page leaves the browser's
-    * session, flash included, exactly as it was.
-    */
   private final class EezoHandler(routes: RouteTable, config: HttpConfig)
       extends JettyHandler.Abstract {
 
@@ -398,50 +403,79 @@ private[eezo] object HttpServer {
         callback: Callback
     ): Boolean = {
       val path = JettyRequest.getPathInContext(request)
+      val id   = RequestId.of(Option(request.getHeaders.get(RequestId.Header)))
 
-      val parsed =
-        try Right(readRequest(request, path, config.maxBodySize))
-        catch { case failure: Throwable => Left(answer(failure, path, config)) }
+      // What the access log line adds to Jetty's account, filled in as the request is answered. The
+      // method is the one the route matched with, after any form override, so method and route
+      // agree; a request refused before it was read keeps its original method. The route is noted
+      // the moment it matches, so a handler that throws still logs it.
+      val noted = AccessLog.Noted(id, request.getMethod)
+      request.setAttribute(NotedAttribute, noted)
+      if (AccessLog.enabled) AccessLog.onCompletion(request, response, path, noted)
 
-      val reply = parsed match {
-        case Left(refused)   => framed(refused)(Layout.plainly)
-        case Right(incoming) =>
-          val result =
-            try respond(incoming, path)
-            catch { case failure: Throwable => answer(failure, path, config) }
-          // A layout that throws is the application's mistake and is answered as one, and its
-          // error page is framed plainly, so that the frame cannot fail a second time.
-          try
-            framed(result)(
-              Layout.wrap(config.layout, SessionCookie.read(incoming, config.secret), _)
-            )
-          catch { case failure: Throwable => framed(answer(failure, path, config))(Layout.plainly) }
+      val answerCaller = callerAnswer(request, path)
+
+      // Everything up to the write runs under the request's id: the handler and a guard can read it
+      // with `RequestId.current`, and the boundary's error line for a 5xx names it. A line they log
+      // themselves names it only if they put it there.
+      RequestId.within(id) {
+        val parsed = parse(request, path, answerCaller)
+        parsed.foreach(incoming => noted.method = incoming.method.toString)
+
+        val reply = parsed match {
+          case Left(refused)   => framed(refused)(Layout.plainly)
+          case Right(incoming) =>
+            val result =
+              try respond(incoming, path, noted)
+              catch { case failure: Throwable => answerCaller(failure) }
+            inLayout(result, incoming, answerCaller)
+        }
+
+        // Every HTTP response passes here, success or failure, so this is where the frame goes on
+        // and where the dev server adds the reload client, in that order, so the script lands in
+        // the frame's body: `Boundary` stays the failure boundary and does not grow a response
+        // filter. A refused upgrade is answered in `creator` and is not a page, so it skips both
+        // and keeps eezo's own document.
+        write(response, Reload.inject(reply, config), noted, callback)
       }
-
-      // Every HTTP response passes here, success or failure, so this is where the frame goes on and
-      // where the dev server adds the reload client, in that order, so the script lands in the
-      // frame's body: `Boundary` stays the failure boundary and does not grow a response filter. A
-      // refused upgrade is answered in `creator` and is not a page, so it skips both and keeps
-      // eezo's own document.
-      write(response, Reload.inject(reply, config), callback)
       true
     }
 
+    private def callerAnswer(request: JettyRequest, path: String): Throwable => Response = {
+      val browser = Boundary.isBrowser(request.getHeaders.getValuesList("Accept").asScala.toSeq)
+      failure =>
+        (if (browser) answer(failure, path, config) else answerProgram(failure, path, config))
+          .withHeader("Vary", "Accept")
+    }
+
+    private def parse(
+        request: JettyRequest,
+        path: String,
+        answerCaller: Throwable => Response
+    ): Either[Response, Request] =
+      try Right(readRequest(request, path, config.maxBodySize))
+      catch { case failure: Throwable => Left(answerCaller(failure)) }
+
+    private def inLayout(
+        result: Response,
+        incoming: Request,
+        answerCaller: Throwable => Response
+    ): Response =
+      try
+        framed(result)(Layout.wrap(config.layout, SessionCookie.read(incoming, config.secret), _))
+      catch { case failure: Throwable => framed(answerCaller(failure))(Layout.plainly) }
+
     /** Apart from `handle` because it is the part a route's own failure escapes from: the parse
-      * before it and the frame after it each answer their failures under a frame of their own.
+      * before it and the frame after it each answer their failures under a frame of their own. The
+      * route that matched goes into `noted` before it runs.
       */
-    private def respond(incoming: Request, path: String): Response =
+    private def respond(incoming: Request, path: String, noted: AccessLog.Noted): Response =
       // Health is answered before the session is read: a probe carries no cookie and wants none
       // back, and the endpoint's whole point is to cost nothing.
       if (incoming.method == Method.GET && path == HealthPath) healthy
       else {
         val (route, matched) = routes.matching(incoming)
-        // An API route is answered with the cookie left exactly as the browser holds it, when one
-        // is sent at all: no session takes part in it, so reading the cookie could only sweep a
-        // flash meant for the next page or expire a cookie the route never looked at. Its failure
-        // is answered here, inside the match, because this is the one place the server knows a
-        // program is the caller: a 404 or a 405 from matching itself was no route's, and stays
-        // the page every caller gets.
+        noted.route = Some(route.pattern.render)
         if (route.kind.api)
           try routes.running(route, matched)
           catch { case failure: Throwable => answerProgram(failure, path, config) }
@@ -503,18 +537,29 @@ private[eezo] object HttpServer {
     * A JSON body is the one body that brings its own content type, and only when the response names
     * none: a handler that says `application/vnd.shop+json` or `application/problem+json` means it,
     * and adding a second `Content-Type` beside it would leave the client to pick one.
+    *
+    * Every response carries the request id, exactly once, and error pages most of all, since those
+    * are what people quote when reporting a problem. A [[RequestId.Header]] the handler set is
+    * dropped: the request's log lines already name the server's id, and a different one on the
+    * response would point at lines that don't exist.
+    *
+    * The write goes through `noted`, so the access log line knows whether the response went out.
     */
   private def write(
       response: JettyResponse,
       value: Response,
+      noted: AccessLog.Noted,
       callback: Callback
   ): Unit = {
     response.setStatus(value.status)
-    val headers = value.body match {
+    val typed = value.body match {
       case Body.Json(_) if value.header("Content-Type").isEmpty =>
         value.headers :+ Response.JsonContentType
       case _ => value.headers
     }
+    val headers =
+      typed.filterNot((name, _) => name.equalsIgnoreCase(RequestId.Header)) :+
+        (RequestId.Header -> noted.id)
     headers.foreach { case (name, headerValue) =>
       response.getHeaders.add(name, Response.renderUrl(headerValue))
     }
@@ -525,7 +570,35 @@ private[eezo] object HttpServer {
       case Body.Json(text) => text.getBytes(StandardCharsets.UTF_8)
       case Body.Empty      => Array.emptyByteArray
     }
-    response.write(true, ByteBuffer.wrap(bytes), callback)
+    response.write(true, ByteBuffer.wrap(bytes), noted.writing(callback))
+  }
+
+  /** The Jetty request attribute holding the request's [[AccessLog.Noted]], for
+    * [[KeepingRequestId]], which can't be handed it any other way.
+    */
+  private val NotedAttribute: String = "io.eezo.noted"
+
+  /** Jetty's own error page, plus the request id, and noted for the access log.
+    *
+    * When eezo's response can't be sent as written, say a handler's `Content-Length` doesn't match
+    * its body, Jetty sends its own page and clears eezo's headers. The access log line still names
+    * the request's id, so this puts the id back on the page; otherwise that 500 would be the one
+    * response whose id can't be looked up. The page is written through `noted`, so the line gives
+    * the page's size rather than that of the response it replaced. The page is otherwise Jetty's
+    * default. A request Jetty refuses before eezo sees it never had an id and gets none.
+    */
+  private final class KeepingRequestId extends ErrorHandler {
+    override def handle(
+        request: JettyRequest,
+        response: JettyResponse,
+        callback: Callback
+    ): Boolean =
+      request.getAttribute(NotedAttribute) match {
+        case noted: AccessLog.Noted =>
+          response.getHeaders.put(RequestId.Header, noted.id)
+          noted.replacing(request, response, callback)(super.handle(request, _, _))
+        case _ => super.handle(request, response, callback)
+      }
   }
 
   /** The query string, decoded. Jetty refuses one that is not valid percent encoded UTF-8, such as

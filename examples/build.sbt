@@ -8,7 +8,7 @@
 // the `enablePlugins` below is not optional.
 
 // Set on `ThisBuild` as well as on each example, because the aggregate sbt generates for
-// `examples/` itself has no sources and otherwise falls back to sbt's own Scala 2.12, saying so on
+// `examples/` itself has no sources and otherwise falls back to sbt's own Scala, saying so on
 // every load.
 ThisBuild / scalaVersion := EezoVersion.scalaVersion
 
@@ -43,9 +43,11 @@ def layer(artifact: String) = "io.eezo" %% artifact % EezoVersion.value
 
 // `freeze` writes `db/migrations` and `db/schema.json` against the working directory; pin the
 // forked run to the project dir so the terminal commands and the dev loop write one place.
+// `Def.uncached`, because sbt 2 caches the result of a task and `ForkOptions` has no serialiser.
 lazy val runInProjectDir =
-  Compile / run / forkOptions := (Compile / run / forkOptions).value
-    .withWorkingDirectory(baseDirectory.value)
+  Compile / run / forkOptions := Def.uncached {
+    (Compile / run / forkOptions).value.withWorkingDirectory(baseDirectory.value)
+  }
 
 // The http layer alone: one handwritten route, no database, no derivation. `derives Table` does not
 // compile here.
@@ -131,6 +133,10 @@ lazy val shop = (project in file("shop"))
     // handler and the guard and never when the route table is built, so no suite needs them in its
     // environment.
     Test / fork := true,
+    // One forked JVM for the whole project, as on sbt 1. sbt 2.1 splits the suites of a forked
+    // project over two JVMs by default. Each JVM has its own installed value, so the split is
+    // not unsafe, but it makes the sentence above false.
+    Test / testTopology := TestTopology.subprojectExclusive,
     Compile / run / mainClass := Some("Main"),
     runInProjectDir
   )
