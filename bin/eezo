@@ -496,11 +496,28 @@ eezo_project_records() { # build.sbt [project/*.scala ...]
   ' "$@"
 }
 
+eezo_implicit_root_id() {
+  local root="$1" subprojects="${2:-0}" id properties version
+  id="$(printf '%s' "${root##*/}" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed -E 's/[^a-z0-9_]+/-/g')"
+  case "$id" in
+    "") id=root ;;
+    [a-z]*) ;;
+    *) id="root-$id" ;;
+  esac
+  properties="$root/project/build.properties"
+  if [ "$subprojects" -gt 0 ] && [ -f "$properties" ]; then
+    version="$(sed -nE 's/^[[:space:]]*sbt\.version([[:space:]]*[=:][[:space:]]*|[[:space:]]+)([^[:space:]]+).*/\2/p' "$properties" | tail -1)"
+    case "$version" in
+      2.*) id="$id-root" ;;
+    esac
+  fi
+  printf '%s\n' "$id"
+}
+
 # id<TAB>absolute-base<TAB>plugin per line. Return 2 for a computed declaration so
 # that an explicit id can still be left to sbt. A bare enablePlugins(EezoPlugin) in
 # build.sbt applies to the root project even when that project is declared, so the
-# declared root is marked eezo. Otherwise the implicit root takes the build
-# directory's name, which is the id sbt uses.
+# declared root is marked eezo.
 eezo_projects_of() { # <root>
   local root="$1" f records kind id rel base implicit=0 root_declared=0 i
   local -a files=("$root/build.sbt") ids=() bases=() kinds=()
@@ -527,7 +544,7 @@ eezo_projects_of() { # <root>
       fi
     done
   elif [ "$implicit" -eq 1 ]; then
-    ids+=("$(basename "$root")")
+    ids+=("$(eezo_implicit_root_id "$root" "${#ids[@]}")")
     bases+=("$root")
     kinds+=(implicit)
   fi
@@ -574,8 +591,8 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
     done
     # The list can be partial: another .sbt file, a computed Project, or a form the reader
     # does not know. An id that is not listed is left to sbt, which refuses one that does
-    # not exist. A build with no declared project still accepts its directory name.
-    if [ "${#ids[@]}" -eq 0 ] && [ "$explicit" = "$(basename "$root")" ]; then
+    # not exist.
+    if [ "${#ids[@]}" -eq 0 ] && [ "$explicit" = "$(eezo_implicit_root_id "$root")" ]; then
       printf '\n'
       return 0
     fi
