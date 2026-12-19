@@ -118,15 +118,15 @@ class DevProcessSuite extends munit.FunSuite {
 
   private val forked = List.newBuilder[Process]
 
-  private def launched(source: String): Process = {
+  private def launched(source: String, base: File = directory): Process = {
     val process =
-      DevProcess.launch(None, Seq.empty, Seq(directory), source, Seq.empty, directory, piped = true)
+      DevProcess.launch(None, Seq.empty, Seq(directory), source, Seq.empty, base, piped = true)
     forked += process
     process
   }
 
-  private def started(source: String): Process = {
-    val process = launched(source)
+  private def started(source: String, base: File = directory): Process = {
+    val process = launched(source, base)
     val out     = new BufferedReader(new InputStreamReader(process.getInputStream))
     assertEquals(out.readLine(), "ready")
     process
@@ -151,6 +151,27 @@ class DevProcessSuite extends munit.FunSuite {
       DevProcess.stop()
       assert(!second.isAlive)
       assert(!DevProcess.alive)
+    }
+  }
+
+  test("restarting and stopping one project leave the sibling running, and the reaper stops both") {
+    killed {
+      val siblingBase = Files.createTempDirectory("eezo-sibling").toFile
+      val first       = started(sleeper)
+      val sibling     = started(sleeper, siblingBase)
+      val restarted   = started(sleeper)
+      assert(!first.isAlive)
+      assert(sibling.isAlive)
+      assert(restarted.isAlive)
+
+      DevProcess.stop(siblingBase)
+      assert(!sibling.isAlive)
+      assert(restarted.isAlive)
+
+      val secondSibling = started(sleeper, siblingBase)
+      DevProcess.stop()
+      assert(!restarted.isAlive)
+      assert(!secondSibling.isAlive)
     }
   }
 
@@ -221,7 +242,7 @@ class DevProcessSuite extends munit.FunSuite {
     killed {
       started(sleeper)
       val said = List.newBuilder[String]
-      DevProcess.stop(log = line => said += line)
+      DevProcess.stop(directory, log = line => said += line)
       assert(!DevProcess.alive)
       assertEquals(said.result(), List("eezo dev: stopped"))
     }
@@ -231,7 +252,7 @@ class DevProcessSuite extends munit.FunSuite {
     killed {
       started(sleeper)
       val said = List.newBuilder[String]
-      DevProcess.stop(quiet = true, log = line => said += line)
+      DevProcess.stop(directory, quiet = true, log = line => said += line)
       assert(!DevProcess.alive)
       assertEquals(said.result(), List.empty[String])
     }
@@ -240,7 +261,7 @@ class DevProcessSuite extends munit.FunSuite {
   test("stop with no running application says nothing") {
     killed {
       val said = List.newBuilder[String]
-      DevProcess.stop(log = line => said += line)
+      DevProcess.stop(directory, log = line => said += line)
       assertEquals(said.result(), List.empty[String])
     }
   }

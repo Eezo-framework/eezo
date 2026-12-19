@@ -66,6 +66,9 @@ jobs:
       - name: Check prose
         run: bin/prose-check
 
+      - name: Check the launcher module choice
+        run: bash bin/eezo-module-test
+
       # Every module and its suites. No project of the build has a second Scala version, so no
       # command here is a cross command. The framework modules are built with
       # `Toolchain.ScalaVersion` and the sbt plugin with `Toolchain.PluginScalaVersion`, the Scala

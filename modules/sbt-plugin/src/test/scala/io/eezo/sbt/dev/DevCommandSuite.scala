@@ -32,4 +32,20 @@ class DevCommandSuite extends munit.FunSuite {
       s"$head One of `project hello`, `project todo` first."
     )
   }
+
+  test("the aggregate selects its only plugin project") {
+    assertEquals(ModuleChoice.forConsole("root", "root", Seq("hello")), Right("hello"))
+  }
+
+  test("the aggregate refuses zero or several plugin projects") {
+    assertEquals(ModuleChoice.forConsole("root", "root", Nil), Left(Nil))
+    assertEquals(
+      ModuleChoice.forConsole("root", "root", Seq("hello", "todo")),
+      Left(Seq("hello", "todo"))
+    )
+  }
+
+  test("a project without the plugin is not replaced by a sibling") {
+    assertEquals(ModuleChoice.forConsole("lib", "root", Seq("hello")), Left(Seq("hello")))
+  }
 }

@@ -7,7 +7,11 @@ import java.util.concurrent.TimeUnit
 
 private[sbt] object DevProcess {
 
-  @volatile private var running: Option[Process] = None
+  private var running: Map[String, Process] = Map.empty
+
+  private def key(base: File): String =
+    try base.getCanonicalPath
+    catch { case _: java.io.IOException => base.getAbsolutePath }
 
   /** The variable the http layer reads its secret from. Spelled again here rather than read off
     * `Secret.EnvVar`, because the plugin must not depend on the http module.
@@ -86,9 +90,10 @@ private[sbt] object DevProcess {
       workingDirectory: File,
       piped: Boolean,
       supplied: Map[String, String] = Map.empty
-  ): Process = {
+  ): Process = synchronized {
     reapedWhenSbtExits
-    stop()
+    val slot = key(workingDirectory)
+    reap(slot, quiet = true, log = _ => ())
 
     val builder = new ProcessBuilder(command(javaHome, jvmOptions, classpath, mainClass, args))
     builder.directory(workingDirectory)
@@ -105,7 +110,7 @@ private[sbt] object DevProcess {
 
     val process = builder.start()
     process.getOutputStream.close()
-    running = Some(process)
+    running = running.updated(slot, process)
     process
   }
 
@@ -155,12 +160,17 @@ private[sbt] object DevProcess {
       .getOrElse(new File(new File(new File(sys.props("java.home")), "bin"), "java"))
       .getAbsolutePath
 
-  /** Whether the application the console started is still alive. */
-  def alive: Boolean = running.exists(_.isAlive)
+  def alive: Boolean = synchronized { running.values.exists(_.isAlive) }
 
-  /** Stops the running application, politely and then not. */
-  def stop(quiet: Boolean = false, log: String => Unit = _ => ()): Unit = {
-    running.foreach { process =>
+  def stop(base: File, quiet: Boolean = false, log: String => Unit = _ => ()): Unit =
+    synchronized { reap(key(base), quiet, log) }
+
+  def stop(): Unit = synchronized {
+    running.keysIterator.foreach(slot => reap(slot, quiet = true, log = _ => ()))
+  }
+
+  private def reap(slot: String, quiet: Boolean, log: String => Unit): Unit = {
+    running.get(slot).foreach { process =>
       if (process.isAlive) {
         process.destroy()
         if (!process.waitFor(10, TimeUnit.SECONDS)) {
@@ -170,6 +180,6 @@ private[sbt] object DevProcess {
         if (!quiet) log("eezo dev: stopped")
       }
     }
-    running = None
+    running = running - slot
   }
 }

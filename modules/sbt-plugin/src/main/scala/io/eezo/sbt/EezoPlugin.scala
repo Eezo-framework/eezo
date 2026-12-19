@@ -164,7 +164,7 @@ object EezoPlugin extends AutoPlugin {
         }
       )
       .value,
-    eezoStop         := DevProcess.stop(log = message => println(message)),
+    eezoStop         := DevProcess.stop(baseDirectory.value, log = message => println(message)),
     eezoDevClasspath := EezoClasspath.files.value,
     eezoJavaVersion  := "25",
     // The stylesheet, built inside the same classpath request that compiles the project, so that
