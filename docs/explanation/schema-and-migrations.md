@@ -95,7 +95,9 @@ never hang on a prompt and skip is the choice that loses nothing.
 `migrate` keeps a table, `eezo_migrations`, with one row per applied file: its number, its
 name, its fingerprint and when it ran. The command compares the directory against the ledger.
 A file whose number is in the ledger with a different fingerprint, or a ledger row with no file
-behind it, is a tampered history and stops everything. Otherwise the pending files are listed,
+behind it, is a tampered history and stops everything. The one exception is a directory with
+no migration file and a model with no table: `migrate` then has nothing to do, opens no
+database and exits 0, so it does not read the ledger. Otherwise the pending files are listed,
 and with `--apply` they run, in one transaction with their ledger rows, so a failed batch rolls
 back including the record of itself.
 

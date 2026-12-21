@@ -535,6 +535,17 @@ class DeployPreflightSuite extends FunSuite {
     assertReadOnly(run)
   }
 
+  test(
+    "a db/migrations directory with only a README is no frozen migration, so the model is checked"
+  ) {
+    val run = deploy(dump = OneTableDump, dumpCode = 0, migrationsReadme = true)
+    assertEquals(run.code, 1)
+    assertEquals(run.err, Unfrozen)
+    assertEquals(run.sbtCalls, List(Config, Dump))
+    assertNoStage(run)
+    assertReadOnly(run)
+  }
+
   test("a model with no table and no migration goes on to staging, with no database secret asked") {
     val run = deploy(dump = EmptyDump, dumpCode = 0)
     assertStaged(run)
@@ -568,15 +579,17 @@ class DeployPreflightSuite extends FunSuite {
     assertStaged(run, sbtCalls = List(Config, Stage))
   }
 
-  test("a failed fly deploy blames no migration and points at the output above and fly logs") {
+  test(
+    "a failed fly deploy promises no serving version and points at the output, fly status and fly logs"
+  ) {
     val run = deploy(stage = NamedStage)
     assertEquals(run.code, 1)
     assertEquals(
       run.err,
       """
-        |✗ deployment failed; the previously deployed version, if any, is still serving.
-        |  See the output above (the release command, the image build or the health check),
-        |  or: fly logs
+        |✗ deployment failed.
+        |  See the output above (the release command, the image build or the health check).
+        |  Check what is serving now: fly status, and fly logs
         |""".stripMargin
     )
   }
@@ -706,6 +719,7 @@ object DeployPreflightSuite {
       flyToml: String = generatedToml,
       migrations: Boolean = false,
       migrationsDir: Boolean = false,
+      migrationsReadme: Boolean = false,
       dump: String = "",
       dumpErr: String = "",
       dumpCode: Int = 1,
@@ -733,9 +747,10 @@ object DeployPreflightSuite {
       val dir = Files.createDirectory(project.resolve("project"))
       write(dir.resolve("plugins.sbt"), pluginsSbt)
     }
-    if (migrations || migrationsDir) {
+    if (migrations || migrationsDir || migrationsReadme) {
       val dir = Files.createDirectories(project.resolve("db").resolve("migrations"))
-      if (migrations) write(dir.resolve("V1__init.sql"), "create table t (id int);\n")
+      if (migrations) write(dir.resolve("0001_init.sql"), "create table t (id int);\n")
+      if (migrationsReadme) write(dir.resolve("README.md"), "Notes on the migrations.\n")
     }
     val f = fixture.toString
     executable(

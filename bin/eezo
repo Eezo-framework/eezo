@@ -658,8 +658,10 @@ config_preflight() {
   return 0
 }
 
+# The release command counts a migration by Freeze.existing: a numbered file that ends in .sql.
+# The launcher keeps the same rule, or a README in the directory would hide the freeze guidance.
 has_migrations() {
-  [ -d db/migrations ] && [ -n "$(ls db/migrations 2> /dev/null)" ]
+  ls db/migrations 2> /dev/null | grep -qE '^[0-9]+.*\.sql$'
 }
 
 model_preflight() {
@@ -783,9 +785,9 @@ MSG
   "$FLY" deploy "$stage" --config "$PWD/fly.toml" || {
     {
       echo
-      echo "✗ deployment failed; the previously deployed version, if any, is still serving."
-      echo "  See the output above (the release command, the image build or the health check),"
-      echo "  or: fly logs"
+      echo "✗ deployment failed."
+      echo "  See the output above (the release command, the image build or the health check)."
+      echo "  Check what is serving now: fly status, and fly logs"
     } >&2
     exit 1
   }
