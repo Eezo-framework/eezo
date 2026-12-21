@@ -195,13 +195,6 @@ DEV_CONSOLE_SINCE="0.4.0"
 PLUGIN_PREFIX='"io\.eezo"[[:space:]]*%[[:space:]]*"sbt-eezo"[[:space:]]*%[[:space:]]*'
 DEPENDENCY_PREFIX='"io\.eezo"[[:space:]]*(%%[[:space:]]*"eezo[a-z-]*"|%[[:space:]]*"eezo[a-z-]*_3")[[:space:]]*%[[:space:]]*'
 
-# What may follow a quoted version for it to be the whole version expression: a closing bracket or
-# brace, a comma, a semicolon, the next operator such as the `%` of `% Test`, a word such as
-# `Test` or the `lazy` of the next statement, or the end of the text. A call on the literal such as
-# `.concat("-RC1")`, a sum such as `+ "-RC1"`, or a longer name is some other expression: the
-# release it computes is not the one the quotes name, so a rewrite of the quotes would leave the
-# project on another release than it reports, and it is left to the refusal. Every read and every
-# rewrite of a quoted version uses this one end, so that they cannot disagree.
 EXPRESSION_END='([[:space:]]*([%,);}]|$)|[[:space:]]+[[:alpha:]])'
 PLUGIN_LITERAL="$PLUGIN_PREFIX\"[^\"]+\"$EXPRESSION_END"
 DEPENDENCY_LITERAL="$DEPENDENCY_PREFIX\"[^\"]+\"$EXPRESSION_END"
@@ -332,9 +325,6 @@ eezo_mentions() {
   echo $(($(live_text build.sbt | { grep -o '"io\.eezo"' || true; } | wc -l)))
 }
 
-# A dependency on the shared pin is the whole identifier `EezoVersion.value`, with the same end as a
-# quoted version has: a longer name such as `EezoVersion.valueTest`, or a call on the value such as
-# `.trim`, is some other expression, and it is left to the refusal.
 SHARED_DEPENDENCY="${DEPENDENCY_PREFIX}EezoVersion\.value$EXPRESSION_END"
 
 shared_dependencies() {
@@ -356,10 +346,7 @@ by_hand() {
 }
 
 # The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
-# project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none. The
-# literal counts only when it is the whole value. A line that starts with a dot or an operator goes
-# on the expression of the line before it, as it does in Scala 3, so the end of a line is the end
-# of the expression only when the next line starts something else.
+# project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none.
 shared_pin() {
   live_text project/project/EezoVersion.scala |
     awk '/^[[:space:]]*$/ { next } /^[[:space:]]*[-.+*\/%&|^<>=!~:]/ && seen { held = held " " $0; next } seen { print held } { held = $0; seen = 1 } END { if (seen) print held }' |
