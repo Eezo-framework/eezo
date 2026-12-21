@@ -195,6 +195,17 @@ DEV_CONSOLE_SINCE="0.4.0"
 PLUGIN_PREFIX='"io\.eezo"[[:space:]]*%[[:space:]]*"sbt-eezo"[[:space:]]*%[[:space:]]*'
 DEPENDENCY_PREFIX='"io\.eezo"[[:space:]]*(%%[[:space:]]*"eezo[a-z-]*"|%[[:space:]]*"eezo[a-z-]*_3")[[:space:]]*%[[:space:]]*'
 
+# What may follow a quoted version for it to be the whole version expression: a closing bracket or
+# brace, a comma, a semicolon, the next operator such as the `%` of `% Test`, a word such as
+# `Test` or the `lazy` of the next statement, or the end of the text. A call on the literal such as
+# `.concat("-RC1")`, a sum such as `+ "-RC1"`, or a longer name is some other expression: the
+# release it computes is not the one the quotes name, so a rewrite of the quotes would leave the
+# project on another release than it reports, and it is left to the refusal. Every read and every
+# rewrite of a quoted version uses this one end, so that they cannot disagree.
+EXPRESSION_END='([[:space:]]*([%,);}]|$)|[[:space:]]+[[:alpha:]])'
+PLUGIN_LITERAL="$PLUGIN_PREFIX\"[^\"]+\"$EXPRESSION_END"
+DEPENDENCY_LITERAL="$DEPENDENCY_PREFIX\"[^\"]+\"$EXPRESSION_END"
+
 # The awk program behind `live_text` and `rewrite_versions`. It walks a file the way sbt reads it,
 # through the code, the strings, `//` comments and nested `/* */` comments, so that a `//` inside
 # a string starts nothing and a comment of any shape hides what it holds. `live` gives the text
@@ -230,16 +241,18 @@ function live(text,    n, i, c, d, out, depth, state) {
   return out
 }
 # `text` with the quoted version that ends each match of `re` in its live text replaced by `ver`.
-function rewrite(text, re, ver,    seen, out, pos, start, q, found, length_kept) {
+function rewrite(text, re, ver,    seen, out, pos, start, q, closing, found, length_kept) {
   seen = live(text); out = ""; pos = 1
   while (pos <= length(seen) && match(substr(seen, pos), re)) {
     start = pos + RSTART; start -= 1
     found = substr(seen, start, RLENGTH)
-    q = RLENGTH; q -= 1
+    closing = RLENGTH
+    while (substr(found, closing, 1) != "\"") closing -= 1
+    q = closing; q -= 1
     while (substr(found, q, 1) != "\"") q -= 1
     length_kept = start + q; length_kept -= pos
     out = out substr(text, pos, length_kept) ver "\""
-    pos = start + RLENGTH
+    pos = start + closing
   }
   return out substr(text, pos)
 }
@@ -296,7 +309,7 @@ plugin_declaration() {
   local text mentions literals
   text="$(live_text project/plugins.sbt | tr '\n' ' ')"
   mentions=$(($(printf '%s\n' "$text" | { grep -o '"sbt-eezo"' || true; } | wc -l)))
-  literals=$(($(printf '%s\n' "$text" | { grep -oE "$PLUGIN_PREFIX\"[^\"]+\"" || true; } | wc -l)))
+  literals=$(($(printf '%s\n' "$text" | { grep -oE "$PLUGIN_LITERAL" || true; } | wc -l)))
   if [ "$mentions" -eq 0 ]; then
     echo absent
   elif [ "$mentions" -eq "$literals" ]; then
@@ -311,26 +324,25 @@ plugin_declaration() {
 # text is skipped and the last pin wins.
 plugin_pin() {
   [ "$(plugin_declaration)" = readable ] || return 0
-  live_text project/plugins.sbt | tr '\n' ' ' | { grep -oE "$PLUGIN_PREFIX\"[^\"]+\"" || true; } |
-    sed -E 's/.*"([^"]+)"$/\1/' | tail -1
+  live_text project/plugins.sbt | tr '\n' ' ' | { grep -oE "$PLUGIN_LITERAL" || true; } |
+    sed -E 's/.*"([^"]+)"[^"]*$/\1/' | tail -1
 }
 
 eezo_mentions() {
   echo $(($(live_text build.sbt | { grep -o '"io\.eezo"' || true; } | wc -l)))
 }
 
-# A dependency on the shared pin is the whole identifier `EezoVersion.value`: what follows it is the
-# end of the expression, a closing bracket or brace, a comma, a semicolon, the next operator or
-# method name, or the end of the file. A longer name such as `EezoVersion.valueTest`, or a call on
-# the value such as `.trim`, is some other expression, and it is left to the refusal.
-SHARED_DEPENDENCY="${DEPENDENCY_PREFIX}EezoVersion\.value([[:space:]]*([%,);}]|\$)|[[:space:]]+[[:alpha:]])"
+# A dependency on the shared pin is the whole identifier `EezoVersion.value`, with the same end as a
+# quoted version has: a longer name such as `EezoVersion.valueTest`, or a call on the value such as
+# `.trim`, is some other expression, and it is left to the refusal.
+SHARED_DEPENDENCY="${DEPENDENCY_PREFIX}EezoVersion\.value$EXPRESSION_END"
 
 shared_dependencies() {
   echo $(($(live_text build.sbt | tr '\n' ' ' | { grep -oE "$SHARED_DEPENDENCY" || true; } | wc -l)))
 }
 
 unmovable_dependencies() {
-  local patterns="$DEPENDENCY_PREFIX\"[^\"]+\"" number
+  local patterns="$DEPENDENCY_LITERAL" number
   [ -f build.sbt ] || return 0
   if [ -n "$1" ]; then patterns="$patterns"$'\n'"$SHARED_DEPENDENCY"; fi
   LC_ALL=C SCAN_HIDE="$patterns" awk "$SCAN_AWK" build.sbt | { grep -n '"io\.eezo"' || true; } | cut -d: -f1 |
@@ -344,9 +356,14 @@ by_hand() {
 }
 
 # The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
-# project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none.
+# project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none. The
+# literal counts only when it is the whole value. A line that starts with a dot or an operator goes
+# on the expression of the line before it, as it does in Scala 3, so the end of a line is the end
+# of the expression only when the next line starts something else.
 shared_pin() {
-  live_text project/project/EezoVersion.scala | sed -nE 's/.*val value *(: *String)? *= *"([^"]+)".*/\2/p' | tail -1 || true
+  live_text project/project/EezoVersion.scala |
+    awk '/^[[:space:]]*[-.+*\/%&|^<>=!~:]/ && NR > 1 { held = held " " $0; next } NR > 1 { print held } { held = $0 } END { if (NR > 0) print held }' |
+    sed -nE 's/.*val value *(: *String)? *= *"([^"]+)"[[:space:]]*([;}]|$).*/\2/p' | tail -1 || true
 }
 
 # Whether the project in the current directory is on the given eezo release or a later one: the
@@ -962,9 +979,9 @@ bump_project() { # <version> <the sbt version that release names for an applicat
     [ -f "$file" ] || continue
     # Only live text is rewritten, and the plugin line only when it is readable: any other plugin
     # line was checked above and needs no rewrite.
-    patterns="$DEPENDENCY_PREFIX\"[^\"]+\""
+    patterns="$DEPENDENCY_LITERAL"
     if [ "$file" = project/plugins.sbt ] && [ "$plugin" = readable ]; then
-      patterns="$patterns"$'\n'"$PLUGIN_PREFIX\"[^\"]+\""
+      patterns="$patterns"$'\n'"$PLUGIN_LITERAL"
     fi
     SCAN_VERSION="$version" SCAN_PATTERNS="$patterns" rewrite_versions "$file" > "$file.eezo-upgrade"
     if cmp -s "$file" "$file.eezo-upgrade"; then
@@ -990,8 +1007,8 @@ newest_eezo_version() {
   done < <(
     for file in build.sbt project/plugins.sbt; do
       live_text "$file" | tr '\n' ' ' |
-        { grep -oE "($DEPENDENCY_PREFIX|$PLUGIN_PREFIX)\"[^\"]+\"" || true; } |
-        sed -E 's/.*"([^"]+)"$/\1/'
+        { grep -oE "($DEPENDENCY_LITERAL|$PLUGIN_LITERAL)" || true; } |
+        sed -E 's/.*"([^"]+)"[^"]*$/\1/'
     done
     shared_pin
   )

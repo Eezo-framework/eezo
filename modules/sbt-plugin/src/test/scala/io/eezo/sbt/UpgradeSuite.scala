@@ -828,6 +828,91 @@ class UpgradeSuite extends FunSuite {
       }
   }
 
+  application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
+    .test(
+      "a shared pin that is a computed expression is no literal: the upgrade stops, names the dependency, and moves nothing"
+    ) { app =>
+      val source = "object EezoVersion {\n  val value = \"0.5.0\" + \"-RC1\"\n}\n"
+      app.writePluginsSbt(pluginsSbt("0.4.2"))
+      app.pin(source)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 1, run.out)
+      assertEquals(
+        run.err,
+        unmovableMessage(
+          "build.sbt:6: libraryDependencies += \"io.eezo\" %% \"eezo\" % EezoVersion.value"
+        )
+      )
+      assertEquals(run.out, "")
+      assertEquals(app.buildSbt, sharedBuildSbt)
+      assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+      assertEquals(app.eezoVersionSource, source)
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+    }
+
+  Seq(
+    "a call on the next line" -> "object EezoVersion {\n  val value = \"0.5.0\"\n    .concat(\"-RC1\")\n}\n",
+    "an operator on the next line" -> "object EezoVersion {\n  val value = \"0.5.0\"\n    + \"-RC1\"\n}\n"
+  ).foreach { case (what, source) =>
+    application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
+      .test(
+        s"a shared pin that continues with $what is a computed expression: the upgrade stops, names the dependency, and moves nothing"
+      ) { app =>
+        app.writePluginsSbt(pluginsSbt("0.4.2"))
+        app.pin(source)
+        val run = app.upgrade(NewRelease)
+        assertEquals(run.code, 1, run.out)
+        assertEquals(
+          run.err,
+          unmovableMessage(
+            "build.sbt:6: libraryDependencies += \"io.eezo\" %% \"eezo\" % EezoVersion.value"
+          )
+        )
+        assertEquals(run.out, "")
+        assertEquals(app.buildSbt, sharedBuildSbt)
+        assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+        assertEquals(app.eezoVersionSource, source)
+        assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      }
+  }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a dependency whose quoted version is only the start of an expression stops the upgrade, names its line, and moves nothing"
+    ) { app =>
+      val source = buildSbt("0.4.2") +
+        "libraryDependencies += \"io.eezo\" % \"eezo-testkit_3\" % \"0.4.2\".concat(\"-RC1\") % Test\n"
+      app.writeBuildSbt(source)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 1, run.out)
+      assertEquals(
+        run.err,
+        unmovableMessage(
+          "build.sbt:7: libraryDependencies += \"io.eezo\" % \"eezo-testkit_3\" % \"0.4.2\".concat(\"-RC1\") % Test"
+        )
+      )
+      assertEquals(run.out, "")
+      assertEquals(app.buildSbt, source)
+      assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+    }
+
+  application(sbt = Some("sbt.version=1.13.1\n"))
+    .test(
+      "a plugin whose quoted version is only the start of an expression stops the upgrade and moves nothing"
+    ) { app =>
+      val plugins =
+        "addSbtPlugin(\"io.eezo\" % \"sbt-eezo\" % \"0.4.2\".concat(\"-RC1\"))\n"
+      app.writePluginsSbt(plugins)
+      val run = app.upgrade(NewRelease)
+      assertEquals(run.code, 1, run.out)
+      assertEquals(run.err, unreadablePluginMessage)
+      assertEquals(run.out, "")
+      assertEquals(app.buildSbt, buildSbt("0.4.2"))
+      assertEquals(app.pluginsSbt, plugins)
+      assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+    }
+
   Seq(
     "a block comment" -> "object EezoVersion {\n  val value = \"0.4.2\"\n  /* val value = \"0.5.0\" */\n}\n",
     "a comment after a val" -> "object EezoVersion {\n  val value = \"0.4.2\"\n  val other = 1 // val value = \"0.5.0\"\n}\n"
