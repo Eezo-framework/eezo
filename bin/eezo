@@ -189,7 +189,8 @@ forward_live() {
 
 DEV_CONSOLE_SINCE="0.4.0"
 
-# Every read and every rewrite of a plugin declaration or of a dependency uses these prefixes,
+# `"io.eezo" % "sbt-eezo" %` and `"io.eezo" %% "eezo..." %`, the start of a plugin declaration and of
+# a dependency with a quoted version after it. Every read and every rewrite of either uses them,
 # so that they cannot disagree. A blank is any space, tab or line break, as it is in sbt.
 PLUGIN_PREFIX='"io\.eezo"[[:space:]]*%[[:space:]]*"sbt-eezo"[[:space:]]*%[[:space:]]*'
 DEPENDENCY_PREFIX='"io\.eezo"[[:space:]]*(%%[[:space:]]*"eezo[a-z-]*"|%[[:space:]]*"eezo[a-z-]*_3")[[:space:]]*%[[:space:]]*'
@@ -318,13 +319,17 @@ eezo_mentions() {
   echo $(($(live_text build.sbt | { grep -o '"io\.eezo"' || true; } | wc -l)))
 }
 
-SHARED_DEPENDENCY="${DEPENDENCY_PREFIX}EezoVersion\.value"
+# A dependency on the shared pin is the whole identifier `EezoVersion.value`: what follows it is the
+# end of the expression, a closing bracket or brace, a comma, a semicolon, the next operator or
+# method name, or the end of the file. A longer name such as `EezoVersion.valueTest`, or a call on
+# the value such as `.trim`, is some other expression, and it is left to the refusal.
+SHARED_DEPENDENCY="${DEPENDENCY_PREFIX}EezoVersion\.value([[:space:]]*([%,);}]|\$)|[[:space:]]+[[:alpha:]])"
 
 shared_dependencies() {
   echo $(($(live_text build.sbt | tr '\n' ' ' | { grep -oE "$SHARED_DEPENDENCY" || true; } | wc -l)))
 }
 
-unmovable_dependencies() { # <the shared pin, empty when there is none>
+unmovable_dependencies() {
   local patterns="$DEPENDENCY_PREFIX\"[^\"]+\"" number
   [ -f build.sbt ] || return 0
   if [ -n "$1" ]; then patterns="$patterns"$'\n'"$SHARED_DEPENDENCY"; fi
@@ -334,14 +339,14 @@ unmovable_dependencies() { # <the shared pin, empty when there is none>
     done
 }
 
-by_hand() { # <version> <sbt version>
+by_hand() {
   echo "To move it by hand, set sbt-eezo and every io.eezo dependency to $1, and project/build.properties to sbt.version=$2"
 }
 
 # The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
 # project/plugins.sbt share when they read `EezoVersion.value`; nothing when there is none.
 shared_pin() {
-  sed -nE '/^[[:space:]]*\/\//d; s/.*val value *(: *String)? *= *"([^"]+)".*/\2/p' project/project/EezoVersion.scala 2> /dev/null | tail -1 || true
+  live_text project/project/EezoVersion.scala | sed -nE 's/.*val value *(: *String)? *= *"([^"]+)".*/\2/p' | tail -1 || true
 }
 
 # Whether the project in the current directory is on the given eezo release or a later one: the
@@ -879,6 +884,7 @@ upgrade() {
   # that release names for an application.
   read_version_file
   after="$EEZO_VERSION"
+  if [ -f build.sbt ] || [ -f project/plugins.sbt ]; then NAME_MISSING_SBT_VERSION=0; fi
   upgrade_project
   if [ "$before" = "$after" ]; then
     echo "eezo $after is the latest release; the command line is up to date."
@@ -1016,7 +1022,7 @@ version_below() { # <version> <version>
   return 1
 }
 
-release_below() { # <version> <version>
+release_below() {
   local first second
   version_below "$1" "$2" && return 0
   version_below "$2" "$1" && return 1
@@ -1051,10 +1057,12 @@ bump_sbt() { # <eezo version> <the sbt version that release names for an applica
   [ -n "$floor" ] || return 1
   ! version_below "$floor" 2.0 || return 1
   if [ -f "$file" ]; then
-    current="$(sed -nE "s/${key}([^[:space:]]+).*/\2/p" "$file" | tail -1)"
+    current="$(sed -nE "s/${key}([^=:[:space:]][^[:space:]]*).*/\2/p" "$file" | tail -1)"
   fi
   if [ -z "$current" ]; then
-    echo "set sbt.version=$wanted in $file by hand: eezo $version needs sbt $floor or later, and that file names no sbt version"
+    if [ "${NAME_MISSING_SBT_VERSION:-1}" -eq 1 ]; then
+      echo "set sbt.version=$wanted in $file by hand: eezo $version needs sbt $floor or later, and that file names no sbt version"
+    fi
     return 1
   fi
   line="$(sbt_line "$current")"

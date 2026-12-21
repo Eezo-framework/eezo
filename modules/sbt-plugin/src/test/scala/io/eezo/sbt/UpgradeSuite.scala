@@ -151,24 +151,25 @@ class UpgradeSuite extends FunSuite {
     }
   }
 
-  application(sbt = None).test(
-    "an application with no build.properties gets none, as a missing plugins.sbt gets none, and is told the sbt.version to set"
+  application(sbt = None, installer = Installer.Real).test(
+    "an application with no build.properties gets none, as a missing plugins.sbt gets none, and is told the sbt.version to set once"
   ) { app =>
     val run = app.upgrade(NewRelease)
     assertEquals(run.code, 0, run.err)
     assertEquals(
-      run.out,
-      noSbtVersionLine +
-        "updated build.sbt to eezo 0.5.0\n" +
-        "updated project/plugins.sbt to eezo 0.5.0\n" +
-        "eezo 0.4.2 -> 0.5.0\n"
+      run.out.linesIterator.filter(_.contains("build.properties")).toList,
+      List(noSbtVersionLine.stripSuffix("\n")),
+      run.out
     )
+    assert(run.out.contains("updated build.sbt to eezo 0.5.0\n"), run.out)
+    assert(run.out.contains("updated project/plugins.sbt to eezo 0.5.0\n"), run.out)
+    assert(run.out.endsWith("eezo 0.4.2 -> 0.5.0\n"), run.out)
     assertEquals(app.buildProperties, None)
   }
 
-  application(sbt = Some("sbt.color=always\n"))
+  application(sbt = Some("sbt.color=always\n"), installer = Installer.Real)
     .test(
-      "a build.properties with no sbt.version line is left as it is, and the sbt.version to set is named"
+      "a build.properties with no sbt.version line is left as it is, and the sbt.version to set is named once"
     ) { app =>
       val run = app.upgrade(NewRelease)
       assertEquals(run.code, 0, run.err)
@@ -177,8 +178,8 @@ class UpgradeSuite extends FunSuite {
       assertEquals(app.buildProperties, Some("sbt.color=always\n"))
     }
 
-  application(sbt = Some(""))
-    .test("an empty build.properties is left as it is, and the sbt.version to set is named") {
+  application(sbt = Some(""), installer = Installer.Real)
+    .test("an empty build.properties is left as it is, and the sbt.version to set is named once") {
       app =>
         val run = app.upgrade(NewRelease)
         assertEquals(run.code, 0, run.err)
@@ -191,13 +192,15 @@ class UpgradeSuite extends FunSuite {
 
   for (
     (properties, what) <- List(
-      "sbt.version=\n"         -> "an sbt.version line with no value",
+      "sbt.version=\n"   -> "an sbt.version line with no value",
+      "sbt.version =\n"  -> "an sbt.version line with no value after a blank and an equals sign",
+      "sbt.version : \n" -> "an sbt.version line with no value after a blank and a colon",
       "# sbt.version=1.13.1\n" -> "an sbt.version line only in a comment"
     )
   )
-    application(sbt = Some(properties))
+    application(sbt = Some(properties), installer = Installer.Real)
       .test(
-        s"a build.properties with $what is left as it is, and the sbt.version to set is named"
+        s"a build.properties with $what is left as it is, and the sbt.version to set is named once"
       ) { app =>
         val run = app.upgrade(NewRelease)
         assertEquals(run.code, 0, run.err)
@@ -210,6 +213,26 @@ class UpgradeSuite extends FunSuite {
         assertEquals(app.buildSbt, buildSbt("0.5.0"))
         assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
       }
+
+  for (
+    (properties, what) <- List(
+      None                       -> "no build.properties",
+      Some("sbt.version=\n")     -> "an sbt.version line with no value",
+      Some("sbt.color=always\n") -> "no sbt.version line"
+    )
+  ) {
+    application(sbt = properties, installer = Installer.Real)
+      .test(s"the installer run alone, with $what, names the sbt.version to set once") { app =>
+        val run = app.install(NewRelease)
+        assertEquals(run.code, 0, run.err)
+        assertEquals(
+          run.out.linesIterator.count(_ == noSbtVersionLine.stripSuffix("\n")),
+          1,
+          run.out
+        )
+        assertEquals(app.buildProperties, properties)
+      }
+  }
 
   application(sbt = None, eezo = "0.4.1")
     .test("a release that still supports sbt 1 names no sbt.version for a missing one") { app =>
@@ -320,6 +343,30 @@ class UpgradeSuite extends FunSuite {
       )
       assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
     }
+
+  Seq(
+    "a closing brace on the next line" ->
+      "lazy val root = project.settings {\n  libraryDependencies += \"io.eezo\" %% \"eezo\" % EezoVersion.value\n}\n",
+    "a semicolon" ->
+      "libraryDependencies += \"io.eezo\" %% \"eezo\" % EezoVersion.value; name := \"site\"\n",
+    "a closing brace on the same line" ->
+      "lazy val root = project.settings { libraryDependencies += \"io.eezo\" %% \"eezo\" % EezoVersion.value }\n"
+  ).foreach { case (what, source) =>
+    application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
+      .test(s"a dependency on the shared pin that ends with $what still upgrades") { app =>
+        app.writeBuildSbt(source)
+        val run = app.upgrade(NewRelease)
+        assertEquals(run.code, 0, run.err)
+        assert(
+          run.out.contains(
+            "updated project/build.properties to sbt 2.1.2: eezo 0.5.0 needs sbt 2.1 or later, and the project was on sbt 1.13.1\n"
+          ),
+          run.out
+        )
+        assertEquals(app.buildSbt, source)
+        assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+      }
+  }
 
   application(sbt = Some("sbt.version=1.13.1\n"), sharedPin = true)
     .test("a shared pin written without its type stops the upgrade as the typed one does") { app =>
@@ -750,6 +797,61 @@ class UpgradeSuite extends FunSuite {
       assertEquals(app.eezoVersionSource, eezoVersionScala("0.4.2"))
       assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
     }
+
+  Seq(
+    "EezoVersion.valueTest",
+    "EezoVersion.value.trim",
+    "EezoVersion.value + \"-SNAPSHOT\""
+  ).foreach { expression =>
+    application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
+      .test(
+        s"a dependency on $expression is no shared pin: the upgrade stops, names it, and moves nothing"
+      ) { app =>
+        val source = sharedBuildSbt.replace("EezoVersion.value", expression)
+        app.writeBuildSbt(source)
+        app.writePluginsSbt(pluginsSbt("0.4.2"))
+        app.pin(
+          "object EezoVersion {\n  val value = \"0.5.0\"\n  val valueTest = \"0.4.2\"\n}\n"
+        )
+        val run = app.upgrade(NewRelease)
+        assertEquals(run.code, 1, run.out)
+        assertEquals(
+          run.err,
+          unmovableMessage(
+            s"build.sbt:6: libraryDependencies += \"io.eezo\" %% \"eezo\" % $expression"
+          )
+        )
+        assertEquals(run.out, "")
+        assertEquals(app.buildSbt, source)
+        assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+        assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      }
+  }
+
+  Seq(
+    "a block comment" -> "object EezoVersion {\n  val value = \"0.4.2\"\n  /* val value = \"0.5.0\" */\n}\n",
+    "a comment after a val" -> "object EezoVersion {\n  val value = \"0.4.2\"\n  val other = 1 // val value = \"0.5.0\"\n}\n"
+  ).foreach { case (what, source) =>
+    application(sbt = Some("sbt.version=1.13.1\n"), sharedPin = true)
+      .test(
+        s"$what that holds a later pin does not hide the real shared pin: the upgrade stops and moves nothing"
+      ) { app =>
+        app.writePluginsSbt(pluginsSbt("0.4.2"))
+        app.pin(source)
+        val run = app.upgrade(NewRelease)
+        assertEquals(run.code, 1, run.out)
+        assertEquals(
+          run.err,
+          "eezo: project/project/EezoVersion.scala pins eezo 0.4.2; set it to 0.5.0 by hand, " +
+            "then run eezo upgrade-project again\n"
+        )
+        assertEquals(run.out, "")
+        assertEquals(app.buildSbt, sharedBuildSbt)
+        assertEquals(app.pluginsSbt, pluginsSbt("0.4.2"))
+        assertEquals(app.eezoVersionSource, source)
+        assertEquals(app.buildProperties, Some("sbt.version=1.13.1\n"))
+      }
+  }
 
   application(
     sbt = Some("sbt.version=1.13.1\n"),
