@@ -189,11 +189,10 @@ forward_live() {
 
 DEV_CONSOLE_SINCE="0.4.0"
 
-# `"io.eezo" % "sbt-eezo" %` and `"io.eezo" %% "eezo..." %`, the start of a plugin declaration and of
-# a dependency with a quoted version after it. Every read and every rewrite of either uses them,
+# Every read and every rewrite of a plugin declaration or of a dependency uses these prefixes,
 # so that they cannot disagree. A blank is any space, tab or line break, as it is in sbt.
 PLUGIN_PREFIX='"io\.eezo"[[:space:]]*%[[:space:]]*"sbt-eezo"[[:space:]]*%[[:space:]]*'
-DEPENDENCY_PREFIX='"io\.eezo"[[:space:]]*%%[[:space:]]*"eezo[a-z-]*"[[:space:]]*%[[:space:]]*'
+DEPENDENCY_PREFIX='"io\.eezo"[[:space:]]*(%%[[:space:]]*"eezo[a-z-]*"|%[[:space:]]*"eezo[a-z-]*_3")[[:space:]]*%[[:space:]]*'
 
 # The awk program behind `live_text` and `rewrite_versions`. It walks a file the way sbt reads it,
 # through the code, the strings, `//` comments and nested `/* */` comments, so that a `//` inside
@@ -243,9 +242,27 @@ function rewrite(text, re, ver,    seen, out, pos, start, q, found, length_kept)
   }
   return out substr(text, pos)
 }
+function hide(text, re,    out, pos, start, kept, j, c) {
+  out = ""; pos = 1
+  while (pos <= length(text) && match(substr(text, pos), re)) {
+    start = pos + RSTART; start -= 1
+    kept = start; kept -= pos
+    out = out substr(text, pos, kept)
+    for (j = 0; j < RLENGTH; j++) { c = substr(text, start + j, 1); out = out (c == "\n" ? c : " ") }
+    pos = start + RLENGTH
+  }
+  return out substr(text, pos)
+}
 BEGIN { RS = "\001" }
 { file = $0 }
 END {
+  if (ENVIRON["SCAN_HIDE"] != "") {
+    file = live(file)
+    n = split(ENVIRON["SCAN_HIDE"], patterns, "\n")
+    for (i = 1; i <= n; i++) file = hide(file, patterns[i])
+    printf "%s", file
+    exit
+  }
   if (ENVIRON["SCAN_VERSION"] == "") { printf "%s", live(file); exit }
   n = split(ENVIRON["SCAN_PATTERNS"], patterns, "\n")
   for (i = 1; i <= n; i++) file = rewrite(file, patterns[i], ENVIRON["SCAN_VERSION"])
@@ -295,6 +312,30 @@ plugin_pin() {
   [ "$(plugin_declaration)" = readable ] || return 0
   live_text project/plugins.sbt | tr '\n' ' ' | { grep -oE "$PLUGIN_PREFIX\"[^\"]+\"" || true; } |
     sed -E 's/.*"([^"]+)"$/\1/' | tail -1
+}
+
+eezo_mentions() {
+  echo $(($(live_text build.sbt | { grep -o '"io\.eezo"' || true; } | wc -l)))
+}
+
+SHARED_DEPENDENCY="${DEPENDENCY_PREFIX}EezoVersion\.value"
+
+shared_dependencies() {
+  echo $(($(live_text build.sbt | tr '\n' ' ' | { grep -oE "$SHARED_DEPENDENCY" || true; } | wc -l)))
+}
+
+unmovable_dependencies() { # <the shared pin, empty when there is none>
+  local patterns="$DEPENDENCY_PREFIX\"[^\"]+\"" number
+  [ -f build.sbt ] || return 0
+  if [ -n "$1" ]; then patterns="$patterns"$'\n'"$SHARED_DEPENDENCY"; fi
+  LC_ALL=C SCAN_HIDE="$patterns" awk "$SCAN_AWK" build.sbt | { grep -n '"io\.eezo"' || true; } | cut -d: -f1 |
+    while IFS= read -r number; do
+      printf 'build.sbt:%s: %s\n' "$number" "$(sed -n "${number}p" build.sbt | sed -E 's/^[[:space:]]+//')"
+    done
+}
+
+by_hand() { # <version> <sbt version>
+  echo "To move it by hand, set sbt-eezo and every io.eezo dependency to $1, and project/build.properties to sbt.version=$2"
 }
 
 # The literal in project/project/EezoVersion.scala, the one pin that `build.sbt` and
@@ -851,7 +892,7 @@ upgrade() {
 # through `eezo upgrade-project`, and `upgrade` runs it again, which changes nothing and says so.
 upgrade_project() {
   read_version_file
-  if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
+  if [ "$(eezo_mentions)" -gt 0 ] || [ "$(plugin_declaration)" != absent ] || [ -n "$(shared_pin)" ]; then
     bump_project "$EEZO_VERSION" "$SBT_VERSION"
   fi
 }
@@ -862,7 +903,7 @@ upgrade_project() {
 # so that a failed write leaves the file whole. Before that the sbt of the project is moved, when
 # the release needs a later one.
 bump_project() { # <version> <the sbt version that release names for an application>
-  local version="$1" file changed=0 newest shared plugin patterns
+  local version="$1" file changed=0 newest shared plugin patterns unmovable
   # The installer can run alone in an application directory, with a pinned release that is older
   # than the one the application is on, and a move to it would break the application: the
   # plugin of 0.4.2 does not run on sbt 2, and the sbt version is never lowered. This ends the
@@ -870,7 +911,7 @@ bump_project() { # <version> <the sbt version that release names for an applicat
   # released 0.4.2 launcher runs the installer, and that old launcher moves the project to the
   # release it reads from the version file unless the installer fails.
   newest="$(newest_eezo_version)"
-  if [ -n "$newest" ] && version_below "$version" "$newest"; then
+  if [ -n "$newest" ] && release_below "$version" "$newest"; then
     echo "eezo: the project in $PWD is on eezo $newest, newer than $version; it was left as it is" >&2
     exit 1
   fi
@@ -883,14 +924,30 @@ bump_project() { # <version> <the sbt version that release names for an applicat
   # project is left as it is too.
   shared="$(shared_pin)"
   plugin="$(plugin_declaration)"
-  if [ "$plugin" = unresolved ]; then
-    if [ -z "$shared" ]; then
-      echo "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command cannot read; the project was left as it is. To move it by hand, set that value to $version and project/build.properties to sbt.version=$2" >&2
-      exit 1
-    elif [ "$shared" != "$version" ]; then
-      echo "eezo: project/project/EezoVersion.scala pins eezo $shared; set it to $version by hand, then run eezo upgrade-project again" >&2
-      exit 1
-    fi
+  if [ "$plugin" = unresolved ] && [ -z "$shared" ]; then
+    echo "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command cannot read; the project was left as it is. To move it by hand, set that value to $version and project/build.properties to sbt.version=$2" >&2
+    exit 1
+  fi
+  if [ -n "$shared" ] && [ "$shared" != "$version" ] &&
+    { [ "$plugin" = unresolved ] || [ "$(shared_dependencies)" -gt 0 ]; }; then
+    echo "eezo: project/project/EezoVersion.scala pins eezo $shared; set it to $version by hand, then run eezo upgrade-project again" >&2
+    exit 1
+  fi
+  unmovable="$(unmovable_dependencies "$shared")"
+  if [ -n "$unmovable" ]; then
+    {
+      echo "eezo: build.sbt names io.eezo where this command cannot read a version, so the project was left as it is:"
+      printf '%s\n' "$unmovable" | sed 's/^/  /'
+      by_hand "$version" "$2"
+    } >&2
+    exit 1
+  fi
+  if [ "$(eezo_mentions)" -eq 0 ]; then
+    {
+      echo "eezo: build.sbt names no io.eezo dependency, so this command cannot move the eezo dependencies of the project, and the project was left as it is"
+      by_hand "$version" "$2"
+    } >&2
+    exit 1
   fi
   # The sbt version goes first: its write can end the script, and a project on the old sbt with
   # the new plugin does not load, while one on the new sbt with the old plugin still does.
@@ -923,7 +980,7 @@ newest_eezo_version() {
   local file found newest=""
   while IFS= read -r found; do
     [ -n "$(version_numbers "$found")" ] || continue
-    if [ -z "$newest" ] || version_below "$newest" "$found"; then newest="$found"; fi
+    if [ -z "$newest" ] || release_below "$newest" "$found"; then newest="$found"; fi
   done < <(
     for file in build.sbt project/plugins.sbt; do
       live_text "$file" | tr '\n' ' ' |
@@ -959,6 +1016,17 @@ version_below() { # <version> <version>
   return 1
 }
 
+release_below() { # <version> <version>
+  local first second
+  version_below "$1" "$2" && return 0
+  version_below "$2" "$1" && return 1
+  first="$(version_numbers "$1")"
+  second="$(version_numbers "$2")"
+  [ -n "$first" ] && [ -n "$second" ] || return 1
+  case "${1#"$first"}" in -*) ;; *) return 1 ;; esac
+  case "${2#"$second"}" in -*) return 1 ;; esac
+}
+
 # The line of an sbt version, 2.1 for 2.1.2; nothing when the text is not a version.
 sbt_line() { # <sbt version>
   printf '%s\n' "$1" | sed -nE 's/^([0-9]+)\.([0-9]+)([^0-9].*)?$/\1.\2/p'
@@ -974,17 +1042,23 @@ sbt_line() { # <sbt version>
 # project is on that line or a later one, so an sbt.version is never lowered; or when there is no
 # file or no version in it to read. Returns 0 when it changed the file.
 bump_sbt() { # <eezo version> <the sbt version that release names for an application>
-  local version="$1" wanted="$2" file=project/build.properties current floor line
+  local version="$1" wanted="$2" file=project/build.properties current="" floor line
   # The key and the separators that java.util.Properties accepts after it: an equals sign or a
   # colon, each with blanks around it, or blanks alone. The read and the write share it, so a
   # line that one finds is a line the other replaces.
   local key='^[[:space:]]*sbt\.version([[:space:]]*[=:][[:space:]]*|[[:space:]]+)'
-  [ -f "$file" ] || return 1
   floor="$(sbt_line "$wanted")"
-  current="$(sed -nE "s/${key}([^[:space:]]+).*/\2/p" "$file" | tail -1)"
-  line="$(sbt_line "$current")"
-  [ -n "$floor" ] && [ -n "$line" ] || return 1
+  [ -n "$floor" ] || return 1
   ! version_below "$floor" 2.0 || return 1
+  if [ -f "$file" ]; then
+    current="$(sed -nE "s/${key}([^[:space:]]+).*/\2/p" "$file" | tail -1)"
+  fi
+  if [ -z "$current" ]; then
+    echo "set sbt.version=$wanted in $file by hand: eezo $version needs sbt $floor or later, and that file names no sbt version"
+    return 1
+  fi
+  line="$(sbt_line "$current")"
+  [ -n "$line" ] || return 1
   case "$current" in
     "$floor".0-*) ;; # a prerelease of the first release of the floor line is below the floor
     *) version_below "$line" "$floor" || return 1 ;;

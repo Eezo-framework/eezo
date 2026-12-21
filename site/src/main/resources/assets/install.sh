@@ -123,7 +123,7 @@ ok "installed $EEZO_BIN/eezo"
 # 5. the application in this directory, if there is one. The new launcher does it, and not the one
 #    that started `eezo upgrade`: that one is the old file still, and it knows only what its own
 #    release knew, which for an upgrade across the move to sbt 2 is not the sbt version.
-if [ -f build.sbt ] && grep -q '"io.eezo"' build.sbt; then
+if [ -f build.sbt ] || [ -f project/plugins.sbt ]; then
   "$EEZO_BIN/eezo" upgrade-project
 fi
 
