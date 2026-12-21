@@ -852,7 +852,10 @@ class UpgradeSuite extends FunSuite {
 
   Seq(
     "a call on the next line" -> "object EezoVersion {\n  val value = \"0.5.0\"\n    .concat(\"-RC1\")\n}\n",
-    "an operator on the next line" -> "object EezoVersion {\n  val value = \"0.5.0\"\n    + \"-RC1\"\n}\n"
+    "an operator on the next line" -> "object EezoVersion {\n  val value = \"0.5.0\"\n    + \"-RC1\"\n}\n",
+    "a call after an empty line" -> "object EezoVersion {\n  val value = \"0.5.0\"\n\n    .concat(\"-RC1\")\n}\n",
+    "a call after a comment line" ->
+      "object EezoVersion {\n  val value = \"0.5.0\"\n    // the candidate\n    .concat(\"-RC1\")\n}\n"
   ).foreach { case (what, source) =>
     application(sbt = Some("sbt.version=1.13.1\n"), eezo = "0.5.0", sharedPin = true)
       .test(

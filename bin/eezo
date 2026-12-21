@@ -362,7 +362,7 @@ by_hand() {
 # of the expression only when the next line starts something else.
 shared_pin() {
   live_text project/project/EezoVersion.scala |
-    awk '/^[[:space:]]*[-.+*\/%&|^<>=!~:]/ && NR > 1 { held = held " " $0; next } NR > 1 { print held } { held = $0 } END { if (NR > 0) print held }' |
+    awk '/^[[:space:]]*$/ { next } /^[[:space:]]*[-.+*\/%&|^<>=!~:]/ && seen { held = held " " $0; next } seen { print held } { held = $0; seen = 1 } END { if (seen) print held }' |
     sed -nE 's/.*val value *(: *String)? *= *"([^"]+)"[[:space:]]*([;}]|$).*/\2/p' | tail -1 || true
 }
 
