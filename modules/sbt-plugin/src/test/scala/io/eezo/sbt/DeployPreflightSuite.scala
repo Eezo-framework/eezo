@@ -365,7 +365,8 @@ class DeployPreflightSuite extends FunSuite {
           "DATABASE_URL        77aa88bb99cc00dd    Deployed\n" +
           "SHOP_PORT           0c1d2e3f4a5b6c7d    Deployed\n",
         migrations = true
-      )
+      ),
+      sbtCalls = List(Config, Stage)
     )
   }
 
@@ -453,7 +454,7 @@ class DeployPreflightSuite extends FunSuite {
     assertEquals(run.out, "")
     assertEquals(run.err, "✗ build failed; deployment was not attempted\n")
     assertEquals(run.code, 1)
-    assertEquals(run.sbtCalls, List(Stage))
+    assertEquals(run.sbtCalls, List(Dump, Stage))
     assertEquals(run.flyCalls, List("auth whoami"))
   }
 
@@ -501,7 +502,7 @@ class DeployPreflightSuite extends FunSuite {
       "→ deploying to Fly (migrations run before the new version takes traffic)\n"
     )
     assertEquals(run.code, 1)
-    assertEquals(run.sbtCalls, List(Config, Stage))
+    assertEquals(run.sbtCalls, List(Config, Dump, Stage))
     val shipped = run.flyCalls.last
     assert(shipped.startsWith("deploy /"), shipped)
     assert(shipped.contains(s"/project/$NamedStage --config /"), shipped)
@@ -517,17 +518,93 @@ class DeployPreflightSuite extends FunSuite {
     assertReadOnly(run)
   }
 
+  test("a model with tables and no migration stops the deploy before staging, naming db freeze") {
+    val run = deploy(dump = OneTableDump, dumpCode = 0)
+    assertEquals(run.code, 1)
+    assertEquals(run.err, Unfrozen)
+    assertEquals(run.sbtCalls, List(Config, Dump))
+    assertNoStage(run)
+    assertReadOnly(run)
+  }
+
+  test("an empty db/migrations directory is no frozen migration, so the model is still checked") {
+    val run = deploy(dump = OneTableDump, dumpCode = 0, migrationsDir = true)
+    assertEquals(run.code, 1)
+    assertEquals(run.err, Unfrozen)
+    assertNoStage(run)
+    assertReadOnly(run)
+  }
+
+  test(
+    "a db/migrations directory with only a README is no frozen migration, so the model is checked"
+  ) {
+    val run = deploy(dump = OneTableDump, dumpCode = 0, migrationsReadme = true)
+    assertEquals(run.code, 1)
+    assertEquals(run.err, Unfrozen)
+    assertEquals(run.sbtCalls, List(Config, Dump))
+    assertNoStage(run)
+    assertReadOnly(run)
+  }
+
+  test("a model with no table and no migration goes on to staging, with no database secret asked") {
+    val run = deploy(dump = EmptyDump, dumpCode = 0)
+    assertStaged(run)
+    assertEquals(run.flyCalls, List("auth whoami"))
+  }
+
+  test("a dump that does not answer, as on the http layer alone, does not stop the deploy") {
+    val run = deploy(
+      dumpErr = "[eezo] unknown command: db. Run `help` for the list.\n",
+      dumpCode = 2
+    )
+    assertStaged(run)
+    assertEquals(run.flyCalls, List("auth whoami"))
+  }
+
+  test("a dump that exits non zero does not stop the deploy, whatever it printed") {
+    assertStaged(deploy(dump = OneTableDump, dumpCode = 1))
+  }
+
+  test("a dump that exits 0 with no tables key does not stop the deploy") {
+    assertStaged(deploy(dump = "{}\n", dumpCode = 0))
+  }
+
+  test("with a migration file the model is not read, so sbt starts no dump") {
+    val run = deploy(
+      dump = OneTableDump,
+      dumpCode = 0,
+      secrets = secretsHeader + "DATABASE_URL        77aa88bb99cc00dd    Deployed\n",
+      migrations = true
+    )
+    assertStaged(run, sbtCalls = List(Config, Stage))
+  }
+
+  test(
+    "a failed fly deploy promises no serving version and points at the output, fly status and fly logs"
+  ) {
+    val run = deploy(stage = NamedStage)
+    assertEquals(run.code, 1)
+    assertEquals(
+      run.err,
+      """
+        |✗ deployment failed.
+        |  See the output above (the release command, the image build or the health check).
+        |  Check what is serving now: fly status, and fly logs
+        |""".stripMargin
+    )
+  }
+
   test("the launcher uses nothing macOS's /bin/bash 3.2 lacks") {
     val source = new String(Files.readAllBytes(launcher.toPath), UTF_8)
     val bash4  = List("declare -A", "local -A", "typeset -A", "mapfile", "readarray", ",,}", "^^}")
     assertEquals(bash4.filter(source.contains), Nil)
   }
 
-  private def assertStaged(run: Run): Unit = {
+  private def assertStaged(run: Run, sbtCalls: List[String] = List(Config, Dump, Stage)): Unit = {
     assertEquals(run.out, "")
     assertEquals(run.err, "✗ build failed; deployment was not attempted\n")
     assertEquals(run.code, 1)
-    assertEquals(run.sbtCalls, List(Config, Stage))
+    assertEquals(run.sbtCalls, sbtCalls)
     assertReadOnly(run)
   }
 
@@ -546,6 +623,8 @@ object DeployPreflightSuite {
 
   /** What the fake sbt logs for the preflight's `eezo config`. */
   val Config = "--server -error -batch -Dsbt.log.noformat=true run config"
+
+  val Dump = "--server -error -batch -Dsbt.log.noformat=true run db dump --json"
 
   /** What the fake sbt logs for the staging step. */
   val Stage = "--server -error -batch -Dsbt.log.noformat=true print eezoStage"
@@ -566,6 +645,50 @@ object DeployPreflightSuite {
       |
       |[http_service]
       |  internal_port = 8080
+      |""".stripMargin
+
+  val EmptyDump: String =
+    """{
+      |  "command": "dump",
+      |  "schema": {
+      |    "version": 1,
+      |    "tables": []
+      |  }
+      |}
+      |""".stripMargin
+
+  val OneTableDump: String =
+    """{
+      |  "command": "dump",
+      |  "schema": {
+      |    "version": 1,
+      |    "tables": [
+      |      {
+      |        "name": "book",
+      |        "columns": [
+      |          {
+      |            "name": "id",
+      |            "type": "bigint",
+      |            "nullable": false,
+      |            "primaryKey": true,
+      |            "checks": [],
+      |            "references": null
+      |          }
+      |        ],
+      |        "indexes": []
+      |      }
+      |    ]
+      |  }
+      |}
+      |""".stripMargin
+
+  val Unfrozen: String =
+    """✗ deployment cannot continue: the model has tables, but no migration is frozen.
+      |
+      |The release command `db migrate --apply` creates tables only from frozen migrations.
+      |Freeze the first one, commit it, then deploy again:
+      |
+      |    eezo db freeze <name>
       |""".stripMargin
 
   /** The header row `fly secrets list` prints above the rows. */
@@ -595,6 +718,11 @@ object DeployPreflightSuite {
       secretsCode: Int = 0,
       flyToml: String = generatedToml,
       migrations: Boolean = false,
+      migrationsDir: Boolean = false,
+      migrationsReadme: Boolean = false,
+      dump: String = "",
+      dumpErr: String = "",
+      dumpCode: Int = 1,
       pluginsSbt: String = "",
       stage: String = "",
       dockerfile: Boolean = true
@@ -609,6 +737,9 @@ object DeployPreflightSuite {
     write(fixture.resolve("secrets.out"), secrets)
     write(fixture.resolve("secrets.err"), secretsErr)
     write(fixture.resolve("secrets.code"), secretsCode.toString)
+    write(fixture.resolve("dump.out"), dump)
+    write(fixture.resolve("dump.err"), dumpErr)
+    write(fixture.resolve("dump.code"), dumpCode.toString)
     write(fixture.resolve("stage.dir"), stage)
     write(fixture.resolve("stage.dockerfile"), if (dockerfile) "yes" else "")
     write(project.resolve("fly.toml"), flyToml)
@@ -616,9 +747,10 @@ object DeployPreflightSuite {
       val dir = Files.createDirectory(project.resolve("project"))
       write(dir.resolve("plugins.sbt"), pluginsSbt)
     }
-    if (migrations) {
+    if (migrations || migrationsDir || migrationsReadme) {
       val dir = Files.createDirectories(project.resolve("db").resolve("migrations"))
-      write(dir.resolve("V1__init.sql"), "create table t (id int);\n")
+      if (migrations) write(dir.resolve("0001_init.sql"), "create table t (id int);\n")
+      if (migrationsReadme) write(dir.resolve("README.md"), "Notes on the migrations.\n")
     }
     val f = fixture.toString
     executable(
@@ -657,6 +789,11 @@ object DeployPreflightSuite {
          |    printf "$$clear"
          |    cat '$f/config.err' >&2
          |    exit "$$(cat '$f/config.code')" ;;
+         |  *"run db dump --json")
+         |    cat '$f/dump.out'
+         |    printf "$$clear"
+         |    cat '$f/dump.err' >&2
+         |    exit "$$(cat '$f/dump.code')" ;;
          |  *"print eezoStage")
          |    if [ -s '$f/stage.dir' ]; then
          |      stage="$$(pwd)/$$(cat '$f/stage.dir')"
