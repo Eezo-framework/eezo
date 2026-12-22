@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+#
+# Publishes the demo GIFs of a pull request on the branch media/pr-N, where a comment on the pull
+# request shows them by raw URL. The branch is one commit on top of origin/dev that only adds
+# media/pr-N/<name>.gif. It is never merged and no pull request is opened for it. The commit has
+# origin/dev as its parent because a pre-push hook that looks for a merge base with origin/dev
+# refuses an orphan branch.
+#
+# The commit is built with a temporary index, so the checkout and its index stay as they are, in
+# any worktree and on any branch. The push runs the hooks and is never forced.
+#
+# Only GIFs go on the branch. A cast holds every byte the terminal wrote, a home path or a cookie
+# included, so a file that is not a GIF is refused. Mask the cast before agg renders it, with
+# demo_mask of bin/lib/demo.sh: this script cannot look inside a picture.
+#
+# The script does not post the comment. Posting is a separate step that a person decides:
+# write the comment with the URLs this script prints, run bin/prose-check on the file, then
+# `gh pr comment N --body-file FILE`.
+#
+# Usage: bin/pr-media [--dry-run] [--append] PR GIF...
+# Exit code: 0 published and every URL answers 200, or the dry run built its commit; 1 refused or
+# failed; 2 wrong usage.
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+REPO=Eezo-framework/eezo
+
+usage() {
+  cat <<'EOF'
+usage: bin/pr-media [--dry-run] [--append] PR GIF...
+
+Builds the branch media/pr-PR as one commit on top of origin/dev that adds each GIF as
+media/pr-PR/<file name>, pushes it, and waits until every raw URL answers 200:
+
+  https://raw.githubusercontent.com/Eezo-framework/eezo/media/pr-PR/media/pr-PR/<file name>
+
+It refuses a file that is not a GIF, two files with one name, and a branch that exists already,
+here or on origin.
+
+  --dry-run   build the commit object, print its sha and `git show --stat` of it, then stop:
+              no branch, no push, and origin/dev is taken as this clone has it. It still
+              asks origin which branches exist, so it needs the network, and it leaves the
+              commit and its blobs in the object store, where nothing points at them and
+              `git gc` removes them in time
+  --append    the branch is on origin already: add one commit on top of it with GIFs whose
+              names are new there
+
+It does not post the comment on the pull request.
+EOF
+}
+
+die() { echo "pr-media: $*" >&2; exit 1; }
+
+DRY=0
+APPEND=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1; shift ;;
+    --append) APPEND=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --*) echo "pr-media: unknown option $1" >&2; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+if [ $# -lt 2 ]; then
+  usage >&2
+  exit 2
+fi
+PR=$1
+shift
+case "$PR" in
+  ''|*[!0-9]*) echo "pr-media: the pull request is a number, not $PR" >&2; exit 2 ;;
+esac
+
+BRANCH=media/pr-$PR
+REF=refs/heads/$BRANCH
+
+names=""
+files=()
+for f in "$@"; do
+  [ -f "$f" ] || die "no such file: $f"
+  name=$(basename "$f")
+  case "$name" in
+    *.gif) ;;
+    *) die "not a GIF by its name, only GIFs are published: $f" ;;
+  esac
+  case "$name" in
+    *[!A-Za-z0-9._-]*) die "the name goes into a URL, use letters, digits, dot, underscore and hyphen: $name" ;;
+  esac
+  case "$(head -c 6 "$f")" in
+    GIF87a|GIF89a) ;;
+    *) die "not a GIF by its first bytes, only GIFs are published: $f" ;;
+  esac
+  case " $names " in
+    *" $name "*) die "two files are named $name" ;;
+  esac
+  names="$names $name"
+  files+=("$(cd "$(dirname "$f")" && pwd)/$name")
+done
+
+cd "$ROOT"
+
+# What origin has, read without a fetch: the answer is the same in a dry run.
+remote_tip=$(git ls-remote --heads origin "$REF" | cut -f1) || die "cannot read origin"
+local_tip=$(git rev-parse --verify --quiet "$REF" || true)
+
+if [ "$APPEND" -eq 1 ]; then
+  [ -n "$remote_tip" ] || die "--append adds to a branch on origin, and origin has no $BRANCH"
+  if [ -n "$local_tip" ] && [ "$local_tip" != "$remote_tip" ]; then
+    die "the local $BRANCH is not what origin has: delete it or push it, then run again"
+  fi
+  # The tip only, into FETCH_HEAD: the empty refmap keeps every ref as it is.
+  git fetch --quiet --refmap= origin "$REF" || die "cannot fetch $BRANCH"
+  parent=$remote_tip
+else
+  [ -z "$remote_tip" ] || die "origin has $BRANCH already: --append adds a commit on top of it"
+  [ -z "$local_tip" ] || die "the branch $BRANCH exists here: delete it, or push it and use --append"
+  if [ "$DRY" -eq 0 ]; then
+    git fetch --quiet origin dev || die "cannot fetch origin dev"
+  fi
+  parent=$(git rev-parse --verify --quiet refs/remotes/origin/dev) || die "no origin/dev here"
+fi
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/pr-media.XXXXXX")
+created=0
+cleanup() {
+  rm -rf "$scratch"
+  # A push that failed leaves no branch behind, so the next run starts clean.
+  if [ "$created" -eq 1 ]; then
+    if [ -n "$local_tip" ]; then
+      git update-ref "$REF" "$local_tip" "$commit"
+    else
+      git update-ref -d "$REF" "$commit"
+    fi
+  fi
+}
+trap cleanup EXIT
+
+export GIT_INDEX_FILE=$scratch/index
+git read-tree "$parent"
+for f in "${files[@]}"; do
+  path=$BRANCH/$(basename "$f")
+  if [ -n "$(git ls-files -- "$path")" ]; then
+    die "$path is on the branch already, a published GIF keeps its content: use a new name"
+  fi
+  blob=$(git hash-object -w -- "$f")
+  git update-index --add --cacheinfo "100644,$blob,$path"
+done
+tree=$(git write-tree)
+unset GIT_INDEX_FILE
+
+if [ "$APPEND" -eq 1 ]; then
+  subject="chore(media): more recordings for pull request $PR"
+else
+  subject="chore(media): recordings for pull request $PR"
+fi
+commit=$(
+  printf '%s\n\n%s\n' "$subject" \
+    "Demo GIFs that a comment on the pull request shows by raw URL. This branch is never merged." \
+    | git commit-tree "$tree" -p "$parent"
+)
+
+urls=""
+for name in $names; do
+  urls="$urls https://raw.githubusercontent.com/$REPO/$BRANCH/$BRANCH/$name"
+done
+
+if [ "$DRY" -eq 1 ]; then
+  echo "pr-media: dry run, commit $commit on top of $parent, no branch and no push"
+  git show --stat --format='commit %H%nparent %P%n%n    %s%n' "$commit"
+  echo "pr-media: a real run would push $BRANCH and check:"
+  for u in $urls; do echo "  $u"; done
+  exit 0
+fi
+
+git update-ref "$REF" "$commit" "$local_tip"
+created=1
+git push origin "$REF:$REF" || die "the push was refused, $BRANCH is put back as it was"
+created=0
+
+status=0
+for u in $urls; do
+  code=000
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' "$u" || true)
+    if [ "$code" = 200 ]; then break; fi
+    sleep 5
+  done
+  if [ "$code" = 200 ]; then
+    echo "$u"
+  else
+    echo "pr-media: HTTP $code after a minute: $u" >&2
+    status=1
+  fi
+done
+if [ "$status" -eq 0 ]; then
+  echo "pr-media: $BRANCH is at $commit, every URL answers 200. The comment is yours to post." >&2
+fi
+exit "$status"
