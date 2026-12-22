@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The module the launcher would select, and the sbt command it would run. No sbt.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -8,15 +7,15 @@ source "$ROOT/bin/eezo"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-assert_eq() { # <got> <want> <what>
+assert_eq() {
   [ "$1" = "$2" ] || fail "$3: got [$1] want [$2]"
 }
 
-module_of() { # <resolved>
+module_of() {
   printf '%s' "${1#*$'\t'}"
 }
 
-root_of() { # <resolved>
+root_of() {
   printf '%s' "${1%%$'\t'*}"
 }
 
@@ -67,7 +66,6 @@ assert_eq "$err" "eezo: $(cd "$multi" && pwd -P) has several projects. Pass --pr
 resolved="$(eezo_resolve "$multi" hello)"
 assert_eq "$(module_of "$resolved")" "hello" "explicit id at the root"
 
-# An id the reader did not list is left to sbt, including a typo on a build it could read.
 resolved="$(eezo_resolve "$multi/hello" nope)"
 assert_eq "$(module_of "$resolved")" nope "explicit id not in the list passes through"
 
@@ -152,8 +150,7 @@ set -e
 assert_eq "$code" 1 "missing exit code"
 assert_eq "$err" "eezo: no build.sbt found from $missing upward." "missing refusal"
 
-# Exercise the dispatch errors through the real script, before sbt can start.
-assert_refusal() { # expected message, arguments
+assert_refusal() {
   local expected="$1" err code
   shift
   set +e
@@ -171,7 +168,12 @@ done
 assert_refusal "eezo: --project is not used with this command" --project hello nonsense
 assert_refusal "eezo: --project needs a command." --project hello
 
-# Call dev with stubs so the test checks what reaches the old plugin, not just the builder.
+mkdir -p "$TMP/stubbin"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/stubbin/sbt"
+chmod +x "$TMP/stubbin/sbt"
+(cd "$single" && PATH="$TMP/stubbin:$PATH" &&
+  assert_refusal "eezo dev: unknown option --bogus (the options are --no-tui, --json and --project)" dev --bogus)
+
 for flag in --no-tui --json; do
   actual="$(
     need_sbt() { :; }
@@ -199,7 +201,6 @@ printf 'lazy val hello = project\nlazy val todo = project\n' > "$bare/build.sbt"
 assert_eq "$(module_of "$(eezo_resolve "$bare/hello")")" hello "bare project directory"
 assert_eq "$(module_of "$(eezo_resolve "$bare" todo)")" todo "bare explicit project"
 
-# A subproject can have its own build.sbt; prefer the ancestor with project/.
 nestedbuild="$TMP/nestedbuild"
 mkdir -p "$nestedbuild/project" "$nestedbuild/hello/src"
 printf 'lazy val hello = project\n' > "$nestedbuild/build.sbt"
@@ -208,7 +209,6 @@ resolved="$(eezo_resolve "$nestedbuild/hello/src")"
 assert_eq "$(root_of "$resolved")" "$(cd "$nestedbuild" && pwd -P)" "subproject build.sbt root"
 assert_eq "$(module_of "$resolved")" hello "subproject build.sbt module"
 
-# Without any project/ directory, the nearest build.sbt remains the fallback.
 fallback="$TMP/fallback"
 mkdir -p "$fallback/child/src"
 printf 'name := "outer"\n' > "$fallback/build.sbt"
@@ -259,6 +259,51 @@ set -e
 assert_eq "$code" 1 "plain aggregate exit code"
 assert_eq "$err" "eezo: $(cd "$plainroot" && pwd -P) has several projects. Pass --project <id>. Projects: root, lib." "plain aggregate refusal"
 
+typed="$TMP/typed"
+mkdir -p "$typed/shop"
+for type in Project sbt.Project; do
+  printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: %s = (project in file("shop")).enablePlugins(EezoPlugin)\n' "$type" > "$typed/build.sbt"
+  module="$(module_of "$(eezo_resolve "$typed/shop")")"
+  assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a project typed $type"
+done
+
+printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val `shop` = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$typed/build.sbt"
+set +e
+err="$(eezo_resolve "$typed/shop" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "backticked project name exit code"
+assert_eq "$err" "eezo: could not read the projects in $typed. Pass --project <id>." "backticked project name refusal"
+
+for constructor in Project sbt.Project; do
+  printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: Project = %s("shop", file("shop")).enablePlugins(EezoPlugin)\n' "$constructor" > "$typed/build.sbt"
+  module="$(module_of "$(eezo_resolve "$typed/shop")")"
+  assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a typed project built by $constructor"
+done
+
+for right in \
+  '{ project in file("shop") }' \
+  'Project.apply("shop", file("shop"))' \
+  'sbt.project in file("shop")' \
+  'if (true) project in file("shop") else project'; do
+  printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: Project = %s\n' "$right" > "$typed/build.sbt"
+  set +e
+  err="$(eezo_resolve "$typed/shop" 2>&1 >/dev/null)"
+  code=$?
+  set -e
+  assert_eq "$code" 1 "typed project declared as $right: exit code"
+  assert_eq "$err" "eezo: could not read the projects in $typed. Pass --project <id>." "typed project declared as $right: refusal"
+done
+
+mkdir -p "$plainroot/project"
+printf 'val root = project in file("."); val lib = (project in file("lib")).enablePlugins(EezoPlugin)\n' > "$plainroot/build.sbt"
+set +e
+err="$(eezo_resolve "$plainroot" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "a plugin on a later project after a semicolon does not enable the root: exit code"
+assert_eq "$err" "eezo: $plainroot has several projects. Pass --project <id>. Projects: root, lib." "a plugin on a later project after a semicolon does not enable the root"
+
 mixed="$TMP/mixed"
 mkdir -p "$mixed/lib"
 printf 'val lib = project in file("lib")\nval apps = Seq("http").map(id => Project(id, file(s"m/$id")))\n' > "$mixed/build.sbt"
@@ -288,8 +333,6 @@ printf 'name := "app"\nenablePlugins(EezoPlugin)\n' > "$scaffoldonly/build.sbt"
 resolved="$(eezo_resolve "$scaffoldonly" scaffoldonly)"
 assert_eq "$(module_of "$resolved")" "" "implicit root basename without declared modules"
 
-# A // inside a string must not hide the enablePlugins that follows it. Stripping comments
-# before the string is tokenized resolves this root to lib.
 urlroot="$TMP/urlroot"
 mkdir -p "$urlroot/src" "$urlroot/lib"
 printf 'homepage := Some(url("https://example.com"))\nenablePlugins(EezoPlugin)\nlazy val lib = project in file("lib")\n' > "$urlroot/build.sbt"
@@ -298,7 +341,18 @@ assert_eq "$(module_of "$resolved")" "" "URL before enablePlugins keeps the root
 resolved="$(eezo_resolve "$urlroot/lib")"
 assert_eq "$(module_of "$resolved")" lib "library beside a URL string"
 
-# A declared root keeps a bare enablePlugins(EezoPlugin): sbt applies that setting to it.
+for literal in \
+  "val separator = '('" \
+  "val separator = ')'" \
+  "val separator = '{'" \
+  "val quote = '\"'; val open = \"(\"" \
+  "val quote = '\\''; val open = \"(\"" \
+  "val separator = '\\u0028'"; do
+  printf '%s\nenablePlugins(EezoPlugin)\nlazy val lib = project\n' "$literal" > "$urlroot/build.sbt"
+  assert_eq "$(module_of "$(eezo_resolve "$urlroot")")" "" "root beside the character literal in $literal"
+  assert_eq "$(module_of "$(eezo_resolve "$urlroot/lib")")" lib "library beside the character literal in $literal"
+done
+
 declared="$TMP/declared"
 mkdir -p "$declared/src" "$declared/lib"
 cat > "$declared/build.sbt" <<'EOF'
@@ -356,7 +410,6 @@ assert_eq "$projects" "$want" "sbt 2 normalizes the implicit id"
 resolved="$(eezo_resolve "$demo" myapp-demo-root)"
 assert_eq "$(module_of "$resolved")" "" "sbt 2 normalized implicit id selects the root"
 
-# A declaration the reader never sees must not block an explicit id.
 unread="$TMP/unread"
 mkdir -p "$unread/lib"
 printf 'lazy val lib = project in file("lib")\n' > "$unread/build.sbt"
@@ -375,7 +428,6 @@ set -e
 assert_eq "$code" 1 "similarly named plugin exit code"
 assert_eq "$err" "eezo: $(cd "$scaffold/src" && pwd -P) is not inside a project of $(cd "$scaffold" && pwd -P). Pass --project <id>. Projects: lib." "similarly named plugin refusal"
 
-# Symlinks may require a Windows privilege; exercise them wherever creation is available.
 outside="$TMP/outside"
 mkdir -p "$outside/src"
 if ln -s "$outside" "$multi/link" 2>/dev/null; then

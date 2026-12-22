@@ -143,60 +143,56 @@ class DevCommandSuite extends munit.FunSuite {
     assertEquals(DevCommand.refusal(once, direct = true, None), None)
   }
 
-  private val build    = new java.io.File("build").toURI
-  private val root     = sbt.ProjectRef(build, "root")
-  private val lib      = sbt.ProjectRef(build, "lib")
-  private val hello    = sbt.ProjectRef(build, "hello")
-  private val todo     = sbt.ProjectRef(build, "todo")
-  private val projects = Seq(root, lib, hello, todo)
+  private val build = new java.io.File("build").toURI
+  private val root  = sbt.ProjectRef(build, "root")
+  private val lib   = sbt.ProjectRef(build, "lib")
+  private val hello = sbt.ProjectRef(build, "hello")
+  private val todo  = sbt.ProjectRef(build, "todo")
+  private val other = sbt.ProjectRef(new java.io.File("other").toURI, "hello")
 
   test("a project that enables the plugin stays the console's project") {
-    assertEquals(
-      DevCommand.selected(enabled = true, hello, "root", Seq("hello"), projects),
-      Right(None)
-    )
-    assertEquals(DevCommand.selected(enabled = true, root, "root", Nil, Nil), Right(None))
+    assertEquals(DevCommand.selected(enabled = true, hello, "root", Seq(hello)), Right(None))
+    assertEquals(DevCommand.selected(enabled = true, root, "root", Nil), Right(None))
   }
 
   test("the aggregate with one plugin project selects that project") {
     assertEquals(
-      DevCommand.selected(enabled = false, root, "root", Seq("hello"), projects),
+      DevCommand.selected(enabled = false, root, "root", Seq(hello)),
       Right(Some(hello))
     )
   }
 
-  test("of two builds with a project of the chosen id, the first one listed is taken") {
-    val other = sbt.ProjectRef(new java.io.File("other").toURI, "hello")
+  test("of two builds with a project of the chosen id, the one of the current build is taken") {
     assertEquals(
-      DevCommand.selected(enabled = false, root, "root", Seq("hello"), Seq(root, other, hello)),
-      Right(Some(other))
+      DevCommand.selected(enabled = false, root, "root", Seq(other, hello)),
+      Right(Some(hello))
+    )
+  }
+
+  test("a sole plugin project in a linked build is not entered, and no name is given") {
+    assertEquals(
+      DevCommand.selected(enabled = false, root, "root", Seq(other)),
+      Left(DevCommand.projectRefusal(Nil))
     )
   }
 
   test("the aggregate with no plugin project is refused with no name") {
     assertEquals(
-      DevCommand.selected(enabled = false, root, "root", Nil, projects),
+      DevCommand.selected(enabled = false, root, "root", Nil),
       Left(DevCommand.projectRefusal(Nil))
     )
   }
 
   test("the aggregate with several plugin projects is refused with their names") {
     assertEquals(
-      DevCommand.selected(enabled = false, root, "root", Seq("hello", "todo"), projects),
+      DevCommand.selected(enabled = false, root, "root", Seq(hello, todo)),
       Left(DevCommand.projectRefusal(Seq("hello", "todo")))
     )
   }
 
   test("a project without the plugin, not the aggregate, is refused and no sibling taken") {
     assertEquals(
-      DevCommand.selected(enabled = false, lib, "root", Seq("hello"), projects),
-      Left(DevCommand.projectRefusal(Seq("hello")))
-    )
-  }
-
-  test("a chosen id that no project of the build has is refused with the plugin projects") {
-    assertEquals(
-      DevCommand.selected(enabled = false, root, "root", Seq("hello"), Seq(root, lib)),
+      DevCommand.selected(enabled = false, lib, "root", Seq(other, hello)),
       Left(DevCommand.projectRefusal(Seq("hello")))
     )
   }

@@ -17,6 +17,7 @@ import java.io.{
   OutputStream,
   PrintStream
 }
+import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.{LinkedBlockingQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,15 +94,18 @@ private[sbt] object DevCommand {
       enabled: Boolean,
       current: ProjectRef,
       rootId: String,
-      eezo: Seq[String],
-      projects: Seq[ProjectRef]
+      eezo: Seq[ProjectRef]
   ): Either[String, Option[ProjectRef]] =
     if (enabled) Right(None)
     else
-      ModuleChoice.forConsole(current.project, rootId, eezo) match {
-        case Right(id) => projects.find(_.project == id).map(Some(_)).toRight(projectRefusal(eezo))
-        case Left(candidates) => Left(projectRefusal(candidates))
-      }
+      ModuleChoice
+        .forConsole(current.project, rootId, idsIn(current.build, eezo))
+        .map(id => Some(ProjectRef(current.build, id)))
+        .left
+        .map(projectRefusal)
+
+  private def idsIn(build: URI, refs: Seq[ProjectRef]): Seq[String] =
+    refs.filter(_.build == build).map(_.project)
 
   private[dev] def pluginRefusal(enabled: Boolean, eezo: Seq[String]): Option[String] =
     if (enabled) None else Some(projectRefusal(eezo))
@@ -127,11 +131,13 @@ private[sbt] object DevCommand {
       _     <- refuse(state, refusal(flags, direct, channel))
       ready <- scoped(state)
       extracted = Project.extract(ready)
-      _ <- refuse(ready, pluginRefusal(enabled(extracted), pluginProjects(extracted)))
-    } yield open(ready, extracted, terminal, flags, direct)).merge
+      here      = idsIn(extracted.currentRef.build, pluginProjects(extracted))
+      _ <- refuse(state, pluginRefusal(enabled(extracted), here))
+    } yield open(state, ready, extracted, terminal, flags, direct)).merge
   }
 
   private def open(
+      state: State,
       ready: State,
       extracted: Extracted,
       terminal: Terminal,
@@ -188,7 +194,7 @@ private[sbt] object DevCommand {
       direct = direct
     )
     val ok = loop.run()
-    ending(flags.once, ok)(ready.fail, ready)
+    ending(flags.once, ok)(state.fail, state)
   }
 
   private def refuse(state: State, refusal: Option[String]): Either[State, Unit] =
@@ -215,16 +221,14 @@ private[sbt] object DevCommand {
       enabled(extracted),
       current,
       extracted.structure.rootProject(current.build),
-      pluginProjects(extracted),
-      extracted.structure.allProjectRefs
+      pluginProjects(extracted)
     ).left.map(refused(state, _)).map(_.fold(state)(entered(state, extracted, _)))
   }
 
-  private def pluginProjects(extracted: Extracted): Seq[String] = {
+  private def pluginProjects(extracted: Extracted): Seq[ProjectRef] = {
     val stylesheet = EezoPlugin.autoImport.eezoTailwindInput
     extracted.structure.allProjectRefs
       .filter(ref => extracted.getOpt(ref / stylesheet).isDefined)
-      .map(_.project)
   }
 }
 

@@ -320,11 +320,6 @@ pinned_since() { # pinned_since <release>
   [ "$(printf '%s\n%s\n' "$1" "$pinned" | sort -V | head -1)" = "$1" ]
 }
 
-# ---------------------------------------------------------------------------------------------
-# Which module. The directory names it. `--project` overrides. These functions do not start sbt,
-# so a fixture can read the command string they would hand it.
-# ---------------------------------------------------------------------------------------------
-
 EEZO_PROJECT=""
 EEZO_MODULE=""
 EEZO_BUILD_ROOT=""
@@ -359,11 +354,11 @@ extract_project_flag() {
   done
 }
 
-eezo_abs() { # <dir>
+eezo_abs() {
   (cd "$1" && pwd -P)
 }
 
-eezo_build_root() { # <start> ; prints the directory that holds build.sbt
+eezo_build_root() {
   local dir parent nearest=""
   dir="$(cd "$1" && pwd -L)" || return 1
   while :; do
@@ -382,7 +377,7 @@ eezo_build_root() { # <start> ; prints the directory that holds build.sbt
   printf '%s\n' "$nearest"
 }
 
-eezo_under() { # <root> <rel> ; absolute base, even when the directory is not there yet
+eezo_under() {
   local root="$1" rel="$2" parent name
   if [ -d "$root/$rel" ]; then
     eezo_abs "$root/$rel"
@@ -397,9 +392,7 @@ eezo_under() { # <root> <rel> ; absolute base, even when the directory is not th
   fi
 }
 
-# Read only literal project declarations. Strings are single tokens: their contents may name
-# a project id or a file, but can never start a declaration or enable a plugin.
-eezo_project_records() { # build.sbt [project/*.scala ...]
+eezo_project_records() {
   awk '
     function add(value) {
       if (value ~ /^[)}\]]$/) depth--
@@ -425,8 +418,6 @@ eezo_project_records() { # build.sbt [project/*.scala ...]
       return 0
     }
 
-    # Only a method call on this project can enable it. A later val, def or setting
-    # starts a different statement, even if the two are separated by a semicolon.
     function project_plugin(i, declaration_level,    j) {
       for (j = i+1; j <= n; j++) {
         if (level[j] < declaration_level) break
@@ -438,7 +429,12 @@ eezo_project_records() { # build.sbt [project/*.scala ...]
       return "plain"
     }
 
-    function read_projects(    i,j,id,rel) {
+    function constructs(i) {
+      if (token[i] == "sbt" && token[i+1] == ".") i += 2
+      return token[i] == "Project" && token[i+1] == "("
+    }
+
+    function read_projects(    i,j,k,eq,id,rel,annotation) {
       for (i = 1; i <= n; i++) {
         if (isbuild && level[i] == 0 && enables(i) &&
             (i == 1 || token[i-1] == ";" || (lineno[i] != lineno[i-1] && token[i-1] !~ /^([.=]|=>)$/))) {
@@ -450,11 +446,24 @@ eezo_project_records() { # build.sbt [project/*.scala ...]
           if (id == "" || token[i+3] != "," || rel == "" || token[i+8] != ")") unreadable = 1
           else print project_plugin(i+8,level[i]), id, rel
         }
-        if (token[i] != "val" || token[i+1] !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || token[i+2] != "=") continue
-        id = token[i+1]
-        j = i+3
+        if (token[i] != "val") continue
+        eq = 0
+        for (j = i+1; j <= n && level[j] >= level[i]; j++) {
+          if (level[j] > level[i]) continue
+          if (token[j] ~ /^(val|def|lazy|;)$/) break
+          if (token[j] == "=") { eq = j; break }
+        }
+        if (!eq) continue
+        j = eq+1
         while (token[j] == "(") j++
-        if (token[j] != "project") continue
+        annotation = ""
+        for (k = i+2; k < eq; k++) annotation = annotation token[k]
+        if (token[j] != "project") {
+          if (annotation ~ /:(sbt\.)?Project$/ && !constructs(j)) unreadable = 1
+          continue
+        }
+        id = token[i+1]
+        if (id !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || annotation !~ /^(:(sbt\.)?Project)?$/) { unreadable = 1; continue }
         if (token[j+1] == "in") rel = base(j+2)
         else if (token[j+1] == "." && token[j+2] == "in") rel = (token[j+3] == "(" ? base(j+4) : "")
         else rel = id
@@ -485,7 +494,7 @@ eezo_project_records() { # build.sbt [project/*.scala ...]
         else if (rest ~ /^\/\*/) { block = 1; rest = substr(rest,3) }
         else if (rest ~ /^"""/) { add("\"\""); triple = 1; rest = substr(rest,4) }
         else {
-          match(rest, /^([[:space:]]+|[[:alnum:]_$]+|"([^"\\]|\\.)*"|.)/)
+          match(rest, /^([[:space:]]+|[[:alnum:]_$]+|"([^"\\]|\\.)*"|\047([^\047\\]|\\[^\047]+|\\\047)\047|.)/)
           value = substr(rest,1,RLENGTH)
           rest = substr(rest,RLENGTH+1)
           if (value !~ /^[[:space:]]/) add(value)
@@ -514,11 +523,7 @@ eezo_implicit_root_id() {
   printf '%s\n' "$id"
 }
 
-# id<TAB>absolute-base<TAB>plugin per line. Return 2 for a computed declaration so
-# that an explicit id can still be left to sbt. A bare enablePlugins(EezoPlugin) in
-# build.sbt applies to the root project even when that project is declared, so the
-# declared root is marked eezo.
-eezo_projects_of() { # <root>
+eezo_projects_of() {
   local root="$1" f records kind id rel base implicit=0 root_declared=0 i
   local -a files=("$root/build.sbt") ids=() bases=() kinds=()
   for f in "$root/project"/*.scala; do
@@ -555,14 +560,14 @@ eezo_projects_of() { # <root>
   fi
 }
 
-eezo_is_prefix() { # <base> <path>
+eezo_is_prefix() {
   case "$2/" in
     "$1/"*) return 0 ;;
   esac
   return 1
 }
 
-eezo_join() { # ids...
+eezo_join() {
   local out="" id
   for id in "$@"; do
     if [ -z "$out" ]; then out="$id"; else out="$out, $id"; fi
@@ -570,8 +575,7 @@ eezo_join() { # ids...
   printf '%s' "$out"
 }
 
-# Prints the selected id, or nothing when the build is the one root project. Errors name --project.
-eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>base
+eezo_choose_from() {
   local cwd="$1" root="$2" explicit="$3"
   local -a ids=() bases=() enableds=()
   local id base enabled i len best="" bestbase="" bestenabled="" bestlen=-1
@@ -589,9 +593,6 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
         return 0
       fi
     done
-    # The list can be partial: another .sbt file, a computed Project, or a form the reader
-    # does not know. An id that is not listed is left to sbt, which refuses one that does
-    # not exist.
     if [ "${#ids[@]}" -eq 0 ] && [ "$explicit" = "$(eezo_implicit_root_id "$root")" ]; then
       printf '\n'
       return 0
@@ -610,8 +611,6 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
       fi
     fi
   done
-  # Nested modules win over a project at the build root. A root project is selectable in a
-  # multi-project build when it enables EezoPlugin, including a bare enablePlugins in build.sbt.
   if [ -n "$best" ] && { [ "${#ids[@]}" -eq 1 ] || [ "$bestbase" != "$root" ] || [ "$bestenabled" = eezo ] || [ "$bestenabled" = implicit ]; }; then
     if [ "$bestenabled" = implicit ]; then printf '\n'; return 0; fi
     printf '%s\n' "$best"
@@ -639,8 +638,7 @@ eezo_choose_from() { # <cwd> <root> <explicit> ; projects on stdin as id<TAB>bas
   return 1
 }
 
-# Prints build-root<TAB>module. The module is empty when sbt's current project is already the app.
-eezo_resolve() { # <cwd> [explicit]
+eezo_resolve() {
   local start="$1" explicit="${2:-}" cwd root projects code module
   cwd="$(eezo_abs "$start")" || {
     echo "eezo: cannot read $start." >&2
@@ -673,8 +671,7 @@ eezo_resolve() { # <cwd> [explicit]
   printf '%s\t%s\n' "$root" "$module"
 }
 
-# The sbt command, without starting sbt. kind is dev, run or stage.
-eezo_scoped_command() { # <kind> <module> [args...]
+eezo_scoped_command() {
   local kind="$1" module="$2"
   shift 2
   local rest="$*"
@@ -2071,7 +2068,6 @@ EOF
   echo "  eezo routes        # what is mounted"
 }
 
-# Sourced by the module fixture, which reads the command string and does not start sbt.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 extract_project_flag "$@" || exit 1
 set -- "${EEZO_REST[@]+"${EEZO_REST[@]}"}"
