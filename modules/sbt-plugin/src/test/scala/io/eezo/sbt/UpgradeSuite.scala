@@ -21,12 +21,26 @@ class UpgradeSuite extends FunSuite {
       launcher: Launcher = Launcher.Current,
       installer: Installer = Installer.Stub,
       mv: Mv = Mv.System,
-      sharedPin: Boolean = false
+      sharedPin: Boolean = false,
+      java: Java = Java(List(Jdk25))
   ): FunFixture[Application] =
     FunFixture[Application](
-      setup = _ => create(sbt, eezo, launcher, installer, mv, sharedPin),
+      setup = _ => create(sbt, eezo, launcher, installer, mv, sharedPin, java),
       teardown = _.delete()
     )
+
+  private def installation(java: Java): FunFixture[Application] =
+    application(sbt = Some("sbt.version=2.1.2\n"), installer = Installer.Real, java = java)
+
+  private def assertJdkFound(run: Run, major: String): Unit = {
+    assertEquals(run.code, 0, run.err)
+    assert(run.out.linesIterator.contains(s"✓ JDK $major and sbt found"), run.out)
+  }
+
+  private def assertJdkRefused(run: Run, reported: String): Unit = {
+    assertEquals(run.code, 1, run.out)
+    assertEquals(run.err, jdkMessage(reported))
+  }
 
   test(
     "the fixture removes the directory of its application, so repeated runs leave nothing behind"
@@ -1165,6 +1179,75 @@ class UpgradeSuite extends FunSuite {
       assertEquals(app.buildSbt, buildSbt(Snapshot))
       assertEquals(app.pluginsSbt, pluginsSbt(Snapshot))
     }
+
+  Seq(
+    "a notice for JAVA_TOOL_OPTIONS" -> List(PickedUpToolOptions),
+    "a notice for _JAVA_OPTIONS"     -> List(PickedUpOptions),
+    "a notice for each variable"     -> List(PickedUpToolOptions, PickedUpOptions),
+    "a notice for JDK_JAVA_OPTIONS"  -> List("NOTE: Picked up JDK_JAVA_OPTIONS: -Dx=\"17\"")
+  ).foreach { case (what, notices) =>
+    installation(Java(notices :+ Jdk25)).test(s"the installer reads the JDK version below $what") {
+      app =>
+        assertJdkFound(app.install(NewRelease), "25")
+    }
+  }
+
+  application(
+    sbt = Some("sbt.version=1.13.1\n"),
+    installer = Installer.Real,
+    java = Java(List(PickedUpToolOptions, PickedUpOptions, Jdk25))
+  ).test("an eezo upgrade moves the project when java prints its notices before the version") {
+    app =>
+      assertJdkFound(app.upgrade(NewRelease), "25")
+      assertEquals(app.buildSbt, buildSbt("0.5.0"))
+      assertEquals(app.pluginsSbt, pluginsSbt("0.5.0"))
+      assertEquals(app.buildProperties, Some("sbt.version=2.1.2\n"))
+  }
+
+  Seq(
+    "a quoted value"         -> "-Dx=\"99\"",
+    "a quoted version value" -> "-Dx=java version \"99\"",
+    "a memory size"          -> "-Xmx512m"
+  ).foreach { case (what, options) =>
+    installation(Java(List(s"Picked up JAVA_TOOL_OPTIONS: $options", Jdk17)))
+      .test(s"$what in the options of a JDK below the floor is not read as its version") { app =>
+        assertJdkRefused(app.install(NewRelease), "17")
+      }
+  }
+
+  Seq(
+    Jdk25                                    -> "25",
+    "openjdk version \"26\" 2026-03-17"      -> "26",
+    "java version \"25.0.1\" 2025-10-21 LTS" -> "25",
+    "openjdk version \"26-ea\" 2026-03-17"   -> "26"
+  ).foreach { case (line, major) =>
+    installation(Java(List(line))).test(s"the installer reads JDK $major in $line") { app =>
+      assertJdkFound(app.install(NewRelease), major)
+    }
+  }
+
+  installation(Java(List(Jdk17, Jdk25)))
+    .test("the first version line is the one the installer reads") { app =>
+      assertJdkRefused(app.install(NewRelease), "17")
+    }
+
+  installation(Java(List("java version \"1.8.0_292\"")))
+    .test("the installer reads 1.8.0_292 as JDK 8 and refuses it") { app =>
+      assertJdkRefused(app.install(NewRelease), "8")
+    }
+
+  Seq(
+    "a java that prints only a notice"  -> Java(List("Picked up JAVA_TOOL_OPTIONS: -Xmx512m")),
+    "a java that prints nothing"        -> Java(Nil),
+    "a java that fails with no version" -> Java(
+      List("The operation couldn't be completed. Unable to locate a Java Runtime."),
+      1
+    )
+  ).foreach { case (what, java) =>
+    installation(java).test(s"$what is refused as unreadable, with the SDKMAN help") { app =>
+      assertJdkRefused(app.install(NewRelease), "something unreadable")
+    }
+  }
 }
 
 object UpgradeSuite {
@@ -1197,6 +1280,27 @@ object UpgradeSuite {
 
     case FailsOnBuildProperties
   }
+
+  final case class Java(output: List[String], code: Int = 0)
+
+  val Jdk25: String = "openjdk version \"25.0.1\" 2026-01-20"
+  val Jdk17: String = "openjdk version \"17.0.2\" 2022-01-18"
+
+  val PickedUpToolOptions: String =
+    "Picked up JAVA_TOOL_OPTIONS: -Duser.language=en -Duser.country=US"
+  val PickedUpOptions: String = "Picked up _JAVA_OPTIONS: -Xmx512m"
+
+  def jdkMessage(reported: String): String =
+    s"""✗ JDK 25 or newer is needed, and `java -version` reports $reported
+       |
+       |The easiest way to get a JDK and sbt is SDKMAN (https://sdkman.io):
+       |
+       |    curl -s "https://get.sdkman.io" | bash
+       |    sdk install java 25-tem      # or whatever the floor above says
+       |    sdk install sbt
+       |
+       |Then run this installer again.
+       |""".stripMargin
 
   val unreadablePluginMessage: String =
     "eezo: project/plugins.sbt takes the sbt-eezo version from a value that this command " +
@@ -1407,7 +1511,8 @@ object UpgradeSuite {
       launcher: Launcher = Launcher.Current,
       installer: Installer = Installer.Stub,
       mv: Mv = Mv.System,
-      sharedPin: Boolean = false
+      sharedPin: Boolean = false,
+      java: Java = Java(List(Jdk25))
   ): Application = {
     val root    = Files.createTempDirectory("eezo-upgrade")
     val bin     = Files.createDirectory(root.resolve("bin"))
@@ -1454,7 +1559,11 @@ object UpgradeSuite {
          |if [ -n "$$out" ]; then cat "$$src" > "$$out"; else cat "$$src"; fi
          |""".stripMargin
     )
-    executable(bin.resolve("java"), "#!/bin/sh\necho 'openjdk version \"25.0.1\" 2026-01-20' >&2\n")
+    write(root.resolve("java-version"), java.output.map(_ + "\n").mkString)
+    executable(
+      bin.resolve("java"),
+      s"#!/bin/sh\ncat '${root.resolve("java-version")}' >&2\nexit ${java.code}\n"
+    )
     executable(bin.resolve("sbt"), "#!/bin/sh\nexit 0\n")
     mv match {
       case Mv.System                 => ()

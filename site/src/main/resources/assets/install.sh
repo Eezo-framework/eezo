@@ -33,7 +33,7 @@ fail() { printf '✗ %s\n' "$*" >&2; exit 1; }
 java_major() {
   # "25.0.1" -> 25, and the old "1.8.0_292" -> 8
   local raw
-  raw="$(java -version 2>&1 | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+  raw="$(java -version 2>&1 | sed -nE 's/^[^ ]+ version "([^"]+)".*/\1/p' | head -n 1)"
   case "$raw" in
     1.*) printf '%s' "$raw" | cut -d. -f2 ;;
     *)   printf '%s' "$raw" | cut -d. -f1 | tr -dc '0-9' ;;
