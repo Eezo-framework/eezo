@@ -1239,6 +1239,7 @@ class UpgradeSuite extends FunSuite {
   Seq(
     "a java that prints only a notice"  -> Java(List("Picked up JAVA_TOOL_OPTIONS: -Xmx512m")),
     "a java that prints nothing"        -> Java(Nil),
+    "an unquoted version"               -> Java(List("openjdk version 25.0.1")),
     "a java that fails with no version" -> Java(
       List("The operation couldn't be completed. Unable to locate a Java Runtime."),
       1
