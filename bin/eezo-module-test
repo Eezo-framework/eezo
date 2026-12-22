@@ -1,0 +1,457 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=eezo
+source "$ROOT/bin/eezo"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+assert_eq() {
+  [ "$1" = "$2" ] || fail "$3: got [$1] want [$2]"
+}
+
+module_of() {
+  printf '%s' "${1#*$'\t'}"
+}
+
+root_of() {
+  printf '%s' "${1%%$'\t'*}"
+}
+
+TMP="$(mktemp -d)"
+TMP="$(cd "$TMP" && pwd -P)"
+trap 'rm -rf "$TMP"' EXIT
+
+multi="$TMP/multi"
+mkdir -p "$multi/hello/src" "$multi/todo" "$multi/project" "$multi/hello-extra"
+cat > "$multi/build.sbt" <<'EOF'
+// an old pin, commented out, must not count
+// lazy val old = (project in file("old"))
+lazy val hello = (project in file("hello"))
+lazy val todo = project
+  .in(file("todo"))
+EOF
+cat > "$multi/project/Api.scala" <<'EOF'
+lazy val api = Project("api", file("api"))
+EOF
+mkdir -p "$multi/api"
+
+resolved="$(eezo_resolve "$multi/hello")"
+assert_eq "$(root_of "$resolved")" "$(cd "$multi" && pwd -P)" "build root from hello"
+assert_eq "$(module_of "$resolved")" "hello" "module from hello"
+assert_eq "$(eezo_scoped_command dev hello)" "project hello; eezoDev" "dev command"
+assert_eq "$(eezo_scoped_command dev hello --plain)" "project hello; eezoDev --plain" "dev plain command"
+assert_eq "$(eezo_scoped_command run hello routes)" "hello/run routes" "routes command"
+assert_eq "$(eezo_scoped_command run hello db sync --apply)" "hello/run db sync --apply" "db command"
+assert_eq "$(eezo_scoped_command stage hello)" "hello/eezoStage" "stage command"
+
+resolved="$(eezo_resolve "$multi/hello/src")"
+assert_eq "$(module_of "$resolved")" "hello" "nested path"
+
+resolved="$(eezo_resolve "$multi/todo")"
+assert_eq "$(module_of "$resolved")" "todo" "project.in form"
+
+resolved="$(eezo_resolve "$multi/api")"
+assert_eq "$(module_of "$resolved")" "api" "Project() form"
+
+set +e
+err="$(eezo_resolve "$multi" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "root with several projects should refuse"
+assert_eq "$code" 1 "ambiguous exit code"
+assert_eq "$err" "eezo: $(cd "$multi" && pwd -P) has several projects. Pass --project <id>. Projects: hello, todo, api." "ambiguous refusal"
+
+resolved="$(eezo_resolve "$multi" hello)"
+assert_eq "$(module_of "$resolved")" "hello" "explicit id at the root"
+
+resolved="$(eezo_resolve "$multi/hello" nope)"
+assert_eq "$(module_of "$resolved")" nope "explicit id not in the list passes through"
+
+set +e
+err="$(eezo_resolve "$multi/hello-extra" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "a sibling directory must not select hello"
+assert_eq "$code" 1 "unmatched exit code"
+assert_eq "$err" "eezo: $(cd "$multi/hello-extra" && pwd -P) is not inside a project of $(cd "$multi" && pwd -P). Pass --project <id>. Projects: hello, todo, api." "unmatched refusal"
+
+withroot="$TMP/withroot"
+mkdir -p "$withroot/app" "$withroot/lib" "$withroot/app-extra"
+cat > "$withroot/build.sbt" <<'EOF'
+lazy val root = (project in file("."))
+lazy val app = (project in file("app"))
+lazy val lib = (project in file("lib"))
+EOF
+
+set +e
+err="$(eezo_resolve "$withroot" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "file(\".\") aggregate at the root should refuse"
+assert_eq "$code" 1 "aggregate exit code"
+assert_eq "$err" "eezo: $(cd "$withroot" && pwd -P) has several projects. Pass --project <id>. Projects: root, app, lib." "aggregate refusal"
+
+resolved="$(eezo_resolve "$withroot/app")"
+assert_eq "$(module_of "$resolved")" "app" "module under file(\".\") root"
+resolved="$(eezo_resolve "$withroot" app)"
+assert_eq "$(module_of "$resolved")" "app" "explicit id with file(\".\") root"
+
+set +e
+err="$(eezo_resolve "$withroot/app-extra" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "a sibling under file(\".\") must not select the aggregate"
+
+examples="$ROOT/examples"
+resolved="$(eezo_resolve "$examples/hello")"
+assert_eq "$(root_of "$resolved")" "$(cd "$examples" && pwd -P)" "examples build root from hello"
+assert_eq "$(module_of "$resolved")" "hello" "examples/hello"
+
+set +e
+err="$(eezo_resolve "$examples" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "examples root should refuse"
+assert_eq "$code" 1 "examples exit code"
+assert_eq "$err" "eezo: $(cd "$examples" && pwd -P) has several projects. Pass --project <id>. Projects: hello, reminders, blog, todo, shop." "examples refusal"
+
+resolved="$(eezo_resolve "$examples" hello)"
+assert_eq "$(module_of "$resolved")" "hello" "examples --project hello"
+
+single="$TMP/single"
+mkdir -p "$single/src"
+printf 'name := "app"\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "single project stays unscoped"
+assert_eq "$(eezo_scoped_command dev "")" "eezoDev" "unscoped dev"
+assert_eq "$(eezo_scoped_command run "" routes)" "run routes" "unscoped run"
+assert_eq "$(eezo_scoped_command stage "")" "eezoStage" "unscoped stage"
+
+bad="$TMP/bad"
+mkdir -p "$bad"
+printf 'lazy val hello = project in file(helloDir)\n' > "$bad/build.sbt"
+set +e
+err="$(eezo_resolve "$bad" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "an unreadable build should refuse"
+assert_eq "$code" 1 "unreadable exit code"
+assert_eq "$err" "eezo: could not read the projects in $(cd "$bad" && pwd -P). Pass --project <id>." "unreadable refusal"
+
+missing="$TMP/missing"
+mkdir -p "$missing"
+set +e
+err="$(eezo_resolve "$missing" 2>&1 >/dev/null)"
+code=$?
+set -e
+[ "$code" -ne 0 ] || fail "a missing build should refuse"
+assert_eq "$code" 1 "missing exit code"
+assert_eq "$err" "eezo: no build.sbt found from $missing upward." "missing refusal"
+
+assert_refusal() {
+  local expected="$1" err code
+  shift
+  set +e
+  err="$(bash "$ROOT/bin/eezo" "$@" 2>&1 >/dev/null)"
+  code=$?
+  set -e
+  assert_eq "$code" 1 "dispatch exit code: $*"
+  assert_eq "$err" "$expected" "dispatch refusal: $*"
+}
+assert_refusal "eezo: --project needs a project id" --project
+assert_refusal "eezo: --project needs a project id" --project=
+for command in new deploy upgrade; do
+  assert_refusal "eezo: --project is not used with $command" --project hello "$command"
+done
+assert_refusal "eezo: --project is not used with this command" --project hello nonsense
+assert_refusal "eezo: --project needs a command." --project hello
+
+mkdir -p "$TMP/stubbin"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/stubbin/sbt"
+chmod +x "$TMP/stubbin/sbt"
+(cd "$single" && PATH="$TMP/stubbin:$PATH" &&
+  assert_refusal "eezo dev: unknown option --bogus (the options are --no-tui, --json and --project)" dev --bogus)
+
+for flag in --no-tui --json; do
+  actual="$(
+    need_sbt() { :; }
+    pinned_since() { return 1; }
+    dev_legacy() { printf '%s' "$1"; }
+    EEZO_MODULE=hello
+    dev "$flag"
+  )"
+  assert_eq "$actual" "project hello; eezoDev" "legacy $flag command"
+done
+
+rootapp="$TMP/rootapp"
+mkdir -p "$rootapp/src" "$rootapp/lib"
+cat > "$rootapp/build.sbt" <<'EOF'
+lazy val root = (project in file(".")).enablePlugins(EezoPlugin)
+lazy val lib = project in file("lib")
+EOF
+assert_eq "$(module_of "$(eezo_resolve "$rootapp")")" root "root application"
+assert_eq "$(module_of "$(eezo_resolve "$rootapp/src")")" root "root application source"
+assert_eq "$(module_of "$(eezo_resolve "$rootapp/lib")")" lib "nested module wins"
+
+bare="$TMP/bare"
+mkdir -p "$bare/hello" "$bare/todo"
+printf 'lazy val hello = project\nlazy val todo = project\n' > "$bare/build.sbt"
+assert_eq "$(module_of "$(eezo_resolve "$bare/hello")")" hello "bare project directory"
+assert_eq "$(module_of "$(eezo_resolve "$bare" todo)")" todo "bare explicit project"
+
+nestedbuild="$TMP/nestedbuild"
+mkdir -p "$nestedbuild/project" "$nestedbuild/hello/src"
+printf 'lazy val hello = project\n' > "$nestedbuild/build.sbt"
+printf 'name := "hello"\n' > "$nestedbuild/hello/build.sbt"
+resolved="$(eezo_resolve "$nestedbuild/hello/src")"
+assert_eq "$(root_of "$resolved")" "$(cd "$nestedbuild" && pwd -P)" "subproject build.sbt root"
+assert_eq "$(module_of "$resolved")" hello "subproject build.sbt module"
+
+fallback="$TMP/fallback"
+mkdir -p "$fallback/child/src"
+printf 'name := "outer"\n' > "$fallback/build.sbt"
+printf 'name := "inner"\n' > "$fallback/child/build.sbt"
+assert_eq "$(root_of "$(eezo_resolve "$fallback/child/src")")" "$(cd "$fallback/child" && pwd -P)" "nearest build fallback"
+
+printf 'description := "The bookshelf Project (a demo)"\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "project text in a string"
+printf 'homepage := Some(url("https://example.com")) description := "The bookshelf Project (a demo)"\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "URL before project text in a string"
+printf 'homepage := Some(url("https://example.com"))\ndescription := "The bookshelf Project (a demo)"\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "URL and project text on separate lines"
+printf 'description := " val fake = project "\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "bare project text in a string"
+printf 'description := " val fake = project in file(\\"fake\\") "\n' > "$single/build.sbt"
+resolved="$(eezo_resolve "$single/src")"
+assert_eq "$(module_of "$resolved")" "" "literal project text in a string"
+resolved="$(eezo_resolve "$bad" hello)"
+assert_eq "$(module_of "$resolved")" hello "explicit unreadable project"
+
+plain="$TMP/plain"
+mkdir -p "$plain/hello" "$plain/todo" "$plain/project"
+printf 'val hello = project\nval todo = project\n' > "$plain/build.sbt"
+printf 'object Dependencies { val all = Seq.empty }\n' > "$plain/project/Dependencies.scala"
+resolved="$(eezo_resolve "$plain/hello")"
+assert_eq "$(module_of "$resolved")" hello "plain project before another val"
+resolved="$(eezo_resolve "$plain" hello)"
+assert_eq "$(module_of "$resolved")" hello "explicit plain project before another val"
+resolved="$(eezo_resolve "$plain" todo)"
+assert_eq "$(module_of "$resolved")" todo "plain explicit project"
+printf 'val hello = project;val todo = project\n' > "$plain/build.sbt"
+resolved="$(eezo_resolve "$plain" hello)"
+assert_eq "$(module_of "$resolved")" hello "semicolon separated first project"
+resolved="$(eezo_resolve "$plain" todo)"
+assert_eq "$(module_of "$resolved")" todo "semicolon separated second project"
+
+plainroot="$TMP/plainroot"
+mkdir -p "$plainroot/lib"
+printf 'val root = (project in file(".")).aggregate(lib)\nval lib = (project in file("lib")).enablePlugins(EezoPlugin)\n' > "$plainroot/build.sbt"
+set +e
+err="$(eezo_resolve "$plainroot" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "plain aggregate exit code"
+assert_eq "$err" "eezo: $(cd "$plainroot" && pwd -P) has several projects. Pass --project <id>. Projects: root, lib." "plain aggregate refusal"
+
+typed="$TMP/typed"
+mkdir -p "$typed/shop"
+for type in Project sbt.Project; do
+  printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: %s = (project in file("shop")).enablePlugins(EezoPlugin)\n' "$type" > "$typed/build.sbt"
+  module="$(module_of "$(eezo_resolve "$typed/shop")")"
+  assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a project typed $type"
+done
+
+printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val `shop` = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$typed/build.sbt"
+set +e
+err="$(eezo_resolve "$typed/shop" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "backticked project name exit code"
+assert_eq "$err" "eezo: could not read the projects in $typed. Pass --project <id>." "backticked project name refusal"
+
+for constructor in Project sbt.Project; do
+  printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: Project = %s("shop", file("shop")).enablePlugins(EezoPlugin)\n' "$constructor" > "$typed/build.sbt"
+  module="$(module_of "$(eezo_resolve "$typed/shop")")"
+  assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a typed project built by $constructor"
+done
+
+for annotation in '' ': Project' ': _root_.sbt.Project'; do
+  for right in \
+    '{ project in file("shop") }' \
+    '{ (project in file("shop")).enablePlugins(EezoPlugin) }' \
+    'Project.apply("shop", file("shop"))' \
+    '(sbt.project in file("shop")).enablePlugins(EezoPlugin)' \
+    'app(project in file("shop"))' \
+    'if (true) project in file("shop") else project'; do
+    printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop%s = %s\n' "$annotation" "$right" > "$typed/build.sbt"
+    set +e
+    err="$(eezo_resolve "$typed/shop" 2>&1 >/dev/null)"
+    code=$?
+    set -e
+    assert_eq "$code" 1 "project shop$annotation declared as $right: exit code"
+    assert_eq "$err" "eezo: could not read the projects in $typed. Pass --project <id>." "project shop$annotation declared as $right: refusal"
+  done
+done
+
+printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: _root_.sbt.Project = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$typed/build.sbt"
+module="$(module_of "$(eezo_resolve "$typed/shop")")"
+assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a project typed _root_.sbt.Project"
+
+shared="$TMP/shared"
+mkdir -p "$shared/shop" "$shared/project"
+printf 'val common: Project => Project = _.settings(name := "x")\nlazy val shop = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$shared/build.sbt"
+module="$(module_of "$(eezo_resolve "$shared/shop")")"
+assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "a function over projects in build.sbt keeps the build readable"
+printf 'lazy val shop = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$shared/build.sbt"
+printf 'import sbt._\nobject Common {\n  val common: Project => Project = _.settings(Keys.name := "x")\n}\n' > "$shared/project/Common.scala"
+module="$(module_of "$(eezo_resolve "$shared/shop")")"
+assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "a function over projects in project/Common.scala keeps the build readable"
+
+mkdir -p "$plainroot/project"
+printf 'val root = project in file("."); val lib = (project in file("lib")).enablePlugins(EezoPlugin)\n' > "$plainroot/build.sbt"
+set +e
+err="$(eezo_resolve "$plainroot" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "a plugin on a later project after a semicolon does not enable the root: exit code"
+assert_eq "$err" "eezo: $plainroot has several projects. Pass --project <id>. Projects: root, lib." "a plugin on a later project after a semicolon does not enable the root"
+
+mixed="$TMP/mixed"
+mkdir -p "$mixed/lib"
+printf 'val lib = project in file("lib")\nval apps = Seq("http").map(id => Project(id, file(s"m/$id")))\n' > "$mixed/build.sbt"
+resolved="$(eezo_resolve "$mixed" http)"
+assert_eq "$(module_of "$resolved")" http "explicit project in mixed build"
+resolved="$(eezo_resolve "$ROOT" http)"
+assert_eq "$(module_of "$resolved")" http "explicit project in eezo's mixed build"
+
+scaffold="$TMP/scaffold"
+mkdir -p "$scaffold/src" "$scaffold/lib"
+printf 'name := "app"\nenablePlugins(EezoPlugin)\nlazy val lib = project in file("lib")\n' > "$scaffold/build.sbt"
+resolved="$(eezo_resolve "$scaffold")"
+assert_eq "$(module_of "$resolved")" "" "implicit root application"
+resolved="$(eezo_resolve "$scaffold/src")"
+assert_eq "$(module_of "$resolved")" "" "implicit root application source"
+resolved="$(eezo_resolve "$scaffold/lib")"
+assert_eq "$(module_of "$resolved")" lib "implicit root nested library"
+resolved="$(eezo_resolve "$scaffold" scaffold)"
+assert_eq "$(module_of "$resolved")" "" "implicit root explicit selection"
+printf 'name := "app"\nenablePlugins(\n  EezoPlugin\n)\nlazy val lib = project in file("lib")\n' > "$scaffold/build.sbt"
+resolved="$(eezo_resolve "$scaffold/src")"
+assert_eq "$(module_of "$resolved")" "" "multiline implicit root application"
+
+scaffoldonly="$TMP/scaffoldonly"
+mkdir -p "$scaffoldonly/src"
+printf 'name := "app"\nenablePlugins(EezoPlugin)\n' > "$scaffoldonly/build.sbt"
+resolved="$(eezo_resolve "$scaffoldonly" scaffoldonly)"
+assert_eq "$(module_of "$resolved")" "" "implicit root basename without declared modules"
+
+urlroot="$TMP/urlroot"
+mkdir -p "$urlroot/src" "$urlroot/lib"
+printf 'homepage := Some(url("https://example.com"))\nenablePlugins(EezoPlugin)\nlazy val lib = project in file("lib")\n' > "$urlroot/build.sbt"
+resolved="$(eezo_resolve "$urlroot")"
+assert_eq "$(module_of "$resolved")" "" "URL before enablePlugins keeps the root unscoped"
+resolved="$(eezo_resolve "$urlroot/lib")"
+assert_eq "$(module_of "$resolved")" lib "library beside a URL string"
+
+for literal in \
+  "val separator = '('" \
+  "val separator = ')'" \
+  "val separator = '{'" \
+  "val quote = '\"'; val open = \"(\"" \
+  "val quote = '\\''; val open = \"(\"" \
+  "val separator = '\\u0028'"; do
+  printf '%s\nenablePlugins(EezoPlugin)\nlazy val lib = project\n' "$literal" > "$urlroot/build.sbt"
+  assert_eq "$(module_of "$(eezo_resolve "$urlroot")")" "" "root beside the character literal in $literal"
+  assert_eq "$(module_of "$(eezo_resolve "$urlroot/lib")")" lib "library beside the character literal in $literal"
+done
+
+declared="$TMP/declared"
+mkdir -p "$declared/src" "$declared/lib"
+cat > "$declared/build.sbt" <<'EOF'
+name := "app"
+enablePlugins(EezoPlugin)
+lazy val root = (project in file(".")).dependsOn(lib)
+lazy val lib  = project in file("lib")
+EOF
+assert_eq "$(module_of "$(eezo_resolve "$declared")")" root "declared root keeps top level EezoPlugin"
+assert_eq "$(module_of "$(eezo_resolve "$declared/src")")" root "declared root source keeps top level EezoPlugin"
+assert_eq "$(module_of "$(eezo_resolve "$declared/lib")")" lib "library beside a declared root"
+printf 'name := "app"\nlazy val root = (project in file(".")).dependsOn(lib)\nlazy val lib = project in file("lib")\nenablePlugins(EezoPlugin)\n' > "$declared/build.sbt"
+assert_eq "$(module_of "$(eezo_resolve "$declared/src")")" root "declared root keeps a later EezoPlugin"
+
+myapp="$TMP/myapp"
+mkdir -p "$myapp/src" "$myapp/lib" "$myapp/project"
+printf 'sbt.version=1.13.1\n' > "$myapp/project/build.properties"
+printf 'name := "app"\nenablePlugins(EezoPlugin)\nlazy val lib = project in file("lib")\n' > "$myapp/build.sbt"
+resolved="$(eezo_resolve "$myapp" myapp)"
+assert_eq "$(module_of "$resolved")" "" "implicit id is the build directory name"
+resolved="$(eezo_resolve "$myapp" root)"
+assert_eq "$(module_of "$resolved")" root "fixed id root is not the implicit project"
+rootabs="$(cd "$myapp" && pwd -P)"
+libabs="$(cd "$myapp/lib" && pwd -P)"
+projects="$(eezo_projects_of "$myapp")"
+want="$(printf 'lib\t%s\tplain\nmyapp\t%s\timplicit' "$libabs" "$rootabs")"
+assert_eq "$projects" "$want" "sbt 1 implicit id in the project list"
+
+solo="$TMP/solo"
+mkdir -p "$solo/project"
+printf 'sbt.version=2.1.3\n' > "$solo/project/build.properties"
+printf 'name := "app"\n' > "$solo/build.sbt"
+resolved="$(eezo_resolve "$solo" solo)"
+assert_eq "$(module_of "$resolved")" "" "sbt 2 solo implicit id"
+printf 'enablePlugins(EezoPlugin)\n' >> "$solo/build.sbt"
+projects="$(eezo_projects_of "$solo")"
+assert_eq "$projects" "$(printf 'solo\t%s\timplicit' "$solo")" "sbt 2 solo project list"
+
+printf 'sbt.version=2.1.3\n' > "$myapp/project/build.properties"
+projects="$(eezo_projects_of "$myapp")"
+want="$(printf 'lib\t%s\tplain\nmyapp-root\t%s\timplicit' "$libabs" "$rootabs")"
+assert_eq "$projects" "$want" "sbt 2 implicit id in the project list"
+resolved="$(eezo_resolve "$myapp" myapp-root)"
+assert_eq "$(module_of "$resolved")" "" "sbt 2 implicit id selects the root"
+resolved="$(eezo_resolve "$myapp" myapp)"
+assert_eq "$(module_of "$resolved")" myapp "sbt 2 leaves an unlisted basename to sbt"
+
+demo="$TMP/MyApp.Demo"
+mkdir -p "$demo/lib" "$demo/project"
+printf 'sbt.version=2.1.3\n' > "$demo/project/build.properties"
+cp "$myapp/build.sbt" "$demo/build.sbt"
+projects="$(eezo_projects_of "$demo")"
+want="$(printf 'lib\t%s/lib\tplain\nmyapp-demo-root\t%s\timplicit' "$demo" "$demo")"
+assert_eq "$projects" "$want" "sbt 2 normalizes the implicit id"
+resolved="$(eezo_resolve "$demo" myapp-demo-root)"
+assert_eq "$(module_of "$resolved")" "" "sbt 2 normalized implicit id selects the root"
+
+unread="$TMP/unread"
+mkdir -p "$unread/lib"
+printf 'lazy val lib = project in file("lib")\n' > "$unread/build.sbt"
+printf 'lazy val http = Project("http", file(helloDir))\n' > "$unread/modules.sbt"
+resolved="$(eezo_resolve "$unread" http)"
+assert_eq "$(module_of "$resolved")" http "explicit id in an unread sbt file passes through"
+assert_eq "$(root_of "$resolved")" "$(cd "$unread" && pwd -P)" "pass through keeps the build root"
+resolved="$(eezo_resolve "$unread/lib")"
+assert_eq "$(module_of "$resolved")" lib "readable project beside an unread file"
+
+printf 'enablePlugins(OtherEezoPlugin)\nlazy val lib = project in file("lib")\n' > "$scaffold/build.sbt"
+set +e
+err="$(eezo_resolve "$scaffold/src" 2>&1 >/dev/null)"
+code=$?
+set -e
+assert_eq "$code" 1 "similarly named plugin exit code"
+assert_eq "$err" "eezo: $(cd "$scaffold/src" && pwd -P) is not inside a project of $(cd "$scaffold" && pwd -P). Pass --project <id>. Projects: lib." "similarly named plugin refusal"
+
+outside="$TMP/outside"
+mkdir -p "$outside/src"
+if ln -s "$outside" "$multi/link" 2>/dev/null; then
+  printf '\nlazy val linked = project in file("link")\n' >> "$multi/build.sbt"
+  resolved="$(cd "$multi/link/src" && eezo_resolve "$PWD")"
+  assert_eq "$(module_of "$resolved")" linked "symlink module"
+fi
+
+echo "eezo module choice: ok"

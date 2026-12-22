@@ -17,6 +17,7 @@ import java.io.{
   OutputStream,
   PrintStream
 }
+import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.{LinkedBlockingQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,14 +67,62 @@ private[sbt] object DevCommand {
         case many     => s" One of `project ${many.mkString("`, `project ")}` first."
       })
 
+  private[dev] final case class Flags(
+      once: Boolean,
+      json: Boolean,
+      plain: Boolean,
+      interactive: Boolean
+  )
+
+  private[dev] def flags(args: Seq[String], width: => Int, ansi: => Boolean): Flags = {
+    val once  = args.contains("--once")
+    val json  = args.contains("--json")
+    val plain = args.contains("--plain") || json
+    Flags(once, json, plain, interactive = !once && !plain && width > 0 && ansi)
+  }
+
+  private[dev] def onConsole(console: Boolean, channel: Option[String]): Boolean =
+    console && channel.forall(_.startsWith("console"))
+
+  private[dev] def refusal(flags: Flags, direct: Boolean, channel: Option[String]): Option[String] =
+    if (flags.once) None
+    else if (!direct) Some(clientRefusal(channel))
+    else if (!flags.plain && !flags.interactive) Some(terminalRefusal)
+    else None
+
+  private[dev] def selected(
+      enabled: Boolean,
+      current: ProjectRef,
+      rootId: String,
+      eezo: Seq[ProjectRef]
+  ): Either[String, Option[ProjectRef]] =
+    if (enabled) Right(None)
+    else
+      ModuleChoice
+        .forConsole(current.project, rootId, idsIn(current.build, eezo))
+        .map(id => Some(ProjectRef(current.build, id)))
+        .left
+        .map(projectRefusal)
+
+  private[dev] def enabling(
+      refs: Seq[ProjectRef],
+      plugin: ProjectRef => Boolean
+  ): Seq[ProjectRef] =
+    refs.filter(plugin)
+
+  private def idsIn(build: URI, refs: Seq[ProjectRef]): Seq[String] =
+    refs.filter(_.build == build).map(_.project)
+
+  private[dev] def pluginRefusal(enabled: Boolean, eezo: Seq[String]): Option[String] =
+    if (enabled) None else Some(projectRefusal(eezo))
+
+  private[dev] def ending[A](once: Boolean, ok: Boolean)(failed: => A, passed: => A): A =
+    if (once && !ok) failed else passed
+
   // Not `run`: that name is `Keys.run`, which the keys below are scoped by.
   private def console(state: State, args: Seq[String]): State = {
-    val once        = args.contains("--once")
-    val json        = args.contains("--json")
-    val plain       = args.contains("--plain") || json
-    val terminal    = TerminalAccess.current
-    val interactive = !once && !plain && terminal.getWidth > 0 && terminal.isAnsiSupported
-    val extracted   = Project.extract(state)
+    val terminal = TerminalAccess.current
+    val flags    = DevCommand.flags(args, terminal.getWidth, terminal.isAnsiSupported)
 
     // The console writes to sbt's own terminal and must not run behind a thin client: the client
     // returns at the first failed task and leaves the loop, and the application, running in a
@@ -82,26 +131,26 @@ private[sbt] object DevCommand {
     // Without a terminal the loop has nobody to stop it: a pipe or a CI job would leave it, and
     // the application, running after the reader is gone. So no terminal means `--once`, or
     // `--plain`, which says the lines are what is wanted and that the reader will stop the loop.
-    val channel   = state.currentCommand.flatMap(_.source).map(_.channelName)
-    val onConsole = TerminalAccess.isConsole && channel.forall(_.startsWith("console"))
-    if (!once && !onConsole) {
-      System.out.println(clientRefusal(channel))
-      return state.fail
-    }
-    if (!once && !plain && !interactive) {
-      System.out.println(terminalRefusal)
-      return state.fail
-    }
-    // The command is global, the settings it reads are the plugin's: at a project without it, the
-    // root of a build of several applications for one, say so rather than throw.
+    val channel = state.currentCommand.flatMap(_.source).map(_.channelName)
+    val direct  = onConsole(TerminalAccess.isConsole, channel)
+    (for {
+      _     <- refuse(state, refusal(flags, direct, channel))
+      ready <- scoped(state)
+      extracted = Project.extract(ready)
+      here      = idsIn(extracted.currentRef.build, pluginProjects(extracted))
+      _ <- refuse(state, pluginRefusal(enabled(extracted), here))
+    } yield open(state, ready, extracted, terminal, flags, direct)).merge
+  }
+
+  private def open(
+      state: State,
+      ready: State,
+      extracted: Extracted,
+      terminal: Terminal,
+      flags: Flags,
+      direct: Boolean
+  ): State = {
     val stylesheet = EezoPlugin.autoImport.eezoTailwindInput
-    if (extracted.getOpt(stylesheet).isEmpty) {
-      val candidates = extracted.structure.allProjectRefs
-        .filter(ref => extracted.getOpt(ref / stylesheet).isDefined)
-        .map(_.project)
-      System.out.println(projectRefusal(candidates))
-      return state.fail
-    }
 
     // The session the console's tasks run under: console logging off, since the screen is the
     // console's. Errors still reach the streams appender, so `last compile` works after a failed
@@ -123,7 +172,7 @@ private[sbt] object DevCommand {
         project / Compile / compileIncremental / logManager :=
           LogManager.defaults(extraAppenders.value, quietOut)
       ),
-      state
+      ready
     )
     val still = TerminalAccess.withoutProgress(quiet)
 
@@ -145,13 +194,49 @@ private[sbt] object DevCommand {
       javaHome = extracted.get(Compile / run / javaHome),
       jvmOptions = jvmOptions,
       terminal = terminal,
-      interactive = interactive,
-      json = json,
-      once = once,
-      direct = onConsole
+      interactive = flags.interactive,
+      json = flags.json,
+      once = flags.once,
+      direct = direct
     )
     val ok = loop.run()
-    if (once && !ok) state.fail else state
+    ending(flags.once, ok)(state.fail, state)
+  }
+
+  private def refuse(state: State, refusal: Option[String]): Either[State, Unit] =
+    refusal.map(refused(state, _)).toLeft(())
+
+  private def refused(state: State, message: String): State = {
+    System.out.println(message)
+    state.fail
+  }
+
+  private def entered(state: State, extracted: Extracted, ref: ProjectRef): State = {
+    val session = extracted.session
+    val next    = session.setCurrent(ref.build, ref.project, session.currentEval)
+    Project.setProject(next, extracted.structure, state)
+  }
+
+  private def enabled(extracted: Extracted): Boolean =
+    extracted.getOpt(EezoPlugin.autoImport.eezoTailwindInput).isDefined
+
+  private def scoped(state: State): Either[State, State] = {
+    val extracted = Project.extract(state)
+    val current   = extracted.currentRef
+    selected(
+      enabled(extracted),
+      current,
+      extracted.structure.rootProject(current.build),
+      pluginProjects(extracted)
+    ).left.map(refused(state, _)).map(_.fold(state)(entered(state, extracted, _)))
+  }
+
+  private def pluginProjects(extracted: Extracted): Seq[ProjectRef] = {
+    val stylesheet = EezoPlugin.autoImport.eezoTailwindInput
+    enabling(
+      extracted.structure.allProjectRefs,
+      ref => extracted.getOpt(ref / stylesheet).isDefined
+    )
   }
 }
 
@@ -282,7 +367,7 @@ private[sbt] final class Loop(
       // A compile in flight runs on the quiet session; the shell must not have the terminal back,
       // and the next command must not run, while it does.
       buildThread.foreach(_.join())
-      DevProcess.stop(quiet = true)
+      DevProcess.stop(base, quiet = true)
     }
     outcome
   }

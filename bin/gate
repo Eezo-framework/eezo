@@ -8,6 +8,7 @@
 #
 #   format     sbt scalafmtCheckAll scalafmtSbtCheck
 #   prose      bin/prose-check                   no dash characters in docs and scaladoc
+#   launcher   bin/eezo-module-test              the module the launcher would select, no sbt
 #   compile    sbt compile Test/compile          every module and its suites
 #   test       sbt testFull                      every module suite, none from the cache
 #   plugin     sbt scriptedAtFloor               sbt-eezo loads and stages in a real sbt of its floor
@@ -167,6 +168,7 @@ acquire "$CHECKOUT_LOCK" checkout
 
 step format   "$ROOT" sbt --server -batch scalafmtCheckAll scalafmtSbtCheck
 step prose    "$ROOT" bin/prose-check
+step launcher "$ROOT" bash bin/eezo-module-test
 step compile  "$ROOT" sbt --server -batch db/clean db/Test/compile compile Test/compile
 port_squatters
 step test     "$ROOT" sbt --server -batch testFull

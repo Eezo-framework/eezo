@@ -1,0 +1,12 @@
+# From the aggregate root the console enters app for its own run only. A command that follows it,
+# `test` for one, must still reach every project of the aggregate.
+> currentProjectIsRoot
+
+# An application that exits without serving: a failed command, from the same project.
+-> eezoDev --once
+> currentProjectIsRoot
+
+# One that serves: a successful command, from the same project.
+$ touch app/serve
+> eezoDev --once
+> currentProjectIsRoot
