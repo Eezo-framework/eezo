@@ -430,12 +430,20 @@ eezo_project_records() {
     }
 
     function constructs(i) {
+      if (token[i] == "_root_" && token[i+1] == ".") i += 2
       if (token[i] == "sbt" && token[i+1] == ".") i += 2
       return token[i] == "Project" && token[i+1] == "("
     }
 
-    function read_projects(    i,j,k,eq,id,rel,annotation) {
+    function declares(i) {
+      if (token[i] == "Project") return token[i+1] == "." && token[i+2] == "apply"
+      if (token[i] != "project") return 0
+      return token[i+1] == "in" || (token[i+1] == "." && token[i+2] == "in")
+    }
+
+    function read_projects(    i,j,k,eq,id,rel,annotation,read) {
       for (i = 1; i <= n; i++) {
+        if (declares(i) && i != read) unreadable = 1
         if (isbuild && level[i] == 0 && enables(i) &&
             (i == 1 || token[i-1] == ";" || (lineno[i] != lineno[i-1] && token[i-1] !~ /^([.=]|=>)$/))) {
           print "implicit"
@@ -451,7 +459,7 @@ eezo_project_records() {
         for (j = i+1; j <= n && level[j] >= level[i]; j++) {
           if (level[j] > level[i]) continue
           if (token[j] ~ /^(val|def|lazy|;)$/) break
-          if (token[j] == "=") { eq = j; break }
+          if (token[j] == "=" && token[j+1] != ">") { eq = j; break }
         }
         if (!eq) continue
         j = eq+1
@@ -459,11 +467,12 @@ eezo_project_records() {
         annotation = ""
         for (k = i+2; k < eq; k++) annotation = annotation token[k]
         if (token[j] != "project") {
-          if (annotation ~ /:(sbt\.)?Project$/ && !constructs(j)) unreadable = 1
+          if (annotation ~ /:(_root_\.)?(sbt\.)?Project$/ && !constructs(j)) unreadable = 1
           continue
         }
         id = token[i+1]
-        if (id !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || annotation !~ /^(:(sbt\.)?Project)?$/) { unreadable = 1; continue }
+        if (id !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || annotation !~ /^(:(_root_\.)?(sbt\.)?Project)?$/) { unreadable = 1; continue }
+        read = j
         if (token[j+1] == "in") rel = base(j+2)
         else if (token[j+1] == "." && token[j+2] == "in") rel = (token[j+3] == "(" ? base(j+4) : "")
         else rel = id

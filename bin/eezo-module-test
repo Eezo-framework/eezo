@@ -281,19 +281,37 @@ for constructor in Project sbt.Project; do
   assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a typed project built by $constructor"
 done
 
-for right in \
-  '{ project in file("shop") }' \
-  'Project.apply("shop", file("shop"))' \
-  'sbt.project in file("shop")' \
-  'if (true) project in file("shop") else project'; do
-  printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: Project = %s\n' "$right" > "$typed/build.sbt"
-  set +e
-  err="$(eezo_resolve "$typed/shop" 2>&1 >/dev/null)"
-  code=$?
-  set -e
-  assert_eq "$code" 1 "typed project declared as $right: exit code"
-  assert_eq "$err" "eezo: could not read the projects in $typed. Pass --project <id>." "typed project declared as $right: refusal"
+for annotation in '' ': Project' ': _root_.sbt.Project'; do
+  for right in \
+    '{ project in file("shop") }' \
+    '{ (project in file("shop")).enablePlugins(EezoPlugin) }' \
+    'Project.apply("shop", file("shop"))' \
+    '(sbt.project in file("shop")).enablePlugins(EezoPlugin)' \
+    'app(project in file("shop"))' \
+    'if (true) project in file("shop") else project'; do
+    printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop%s = %s\n' "$annotation" "$right" > "$typed/build.sbt"
+    set +e
+    err="$(eezo_resolve "$typed/shop" 2>&1 >/dev/null)"
+    code=$?
+    set -e
+    assert_eq "$code" 1 "project shop$annotation declared as $right: exit code"
+    assert_eq "$err" "eezo: could not read the projects in $typed. Pass --project <id>." "project shop$annotation declared as $right: refusal"
+  done
 done
+
+printf 'lazy val root = (project in file(".")).enablePlugins(EezoPlugin)\nlazy val shop: _root_.sbt.Project = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$typed/build.sbt"
+module="$(module_of "$(eezo_resolve "$typed/shop")")"
+assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "migrations of a project typed _root_.sbt.Project"
+
+shared="$TMP/shared"
+mkdir -p "$shared/shop" "$shared/project"
+printf 'val common: Project => Project = _.settings(name := "x")\nlazy val shop = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$shared/build.sbt"
+module="$(module_of "$(eezo_resolve "$shared/shop")")"
+assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "a function over projects in build.sbt keeps the build readable"
+printf 'lazy val shop = (project in file("shop")).enablePlugins(EezoPlugin)\n' > "$shared/build.sbt"
+printf 'import sbt._\nobject Common {\n  val common: Project => Project = _.settings(Keys.name := "x")\n}\n' > "$shared/project/Common.scala"
+module="$(module_of "$(eezo_resolve "$shared/shop")")"
+assert_eq "$(eezo_scoped_command run "$module" db migrate --apply)" "shop/run db migrate --apply" "a function over projects in project/Common.scala keeps the build readable"
 
 mkdir -p "$plainroot/project"
 printf 'val root = project in file("."); val lib = (project in file("lib")).enablePlugins(EezoPlugin)\n' > "$plainroot/build.sbt"
