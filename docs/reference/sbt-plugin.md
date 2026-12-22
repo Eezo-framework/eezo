@@ -200,6 +200,12 @@ line for each file that it changes. The line for `project/build.properties` give
 version and the reason. The command does not lower an `sbt.version`. The command does not change
 an application that is on sbt 2.1 or later. The command does not change other sbt plugins.
 
+If the command cannot read an eezo version, it changes no file. This occurs, for example, when a
+dependency takes its version from a `val`, or when the dependencies are not in `build.sbt`. The
+command gives the eezo release and the `sbt.version` to set. Do the procedure that follows. If
+`project/build.properties` has no `sbt.version` line, the command moves the eezo versions and
+gives the `sbt.version` to set in that file.
+
 If you do not use the `eezo` command line, do this procedure:
 
 1. Open `project/build.properties`.

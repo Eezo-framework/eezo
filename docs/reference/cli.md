@@ -170,18 +170,55 @@ the command's answer and not a build failure:
   lowers an eezo version either: the installer run alone in an application directory with an
   older pinned release, `EEZO_VERSION=0.4.2` for an application on 0.5.0, stops with exit code 1
   and leaves the application as it is, so that an older launcher that ran the installer stops
-  too, and does not move the application to that release itself. A project that reads its eezo
-  version from `EezoVersion.value`, set in `project/project/EezoVersion.scala` as the site does,
-  has no quoted version for it to rewrite. When that file pins an older release, `upgrade` and the installer stop with exit code
-  1 before they touch `project/build.properties`, and name the file and the release to set
-  by hand; run `eezo upgrade-project` again after that edit. When the plugin line takes its
-  version from a value that is no literal in that file, a system property for example, they
-  cannot tell which release the project is on: they stop with exit code 1, leave the project
-  as it is, and name the eezo version and the `sbt.version` to set by hand. A declaration
-  that runs over several lines is read as one, and a comment is never read or rewritten. It prints one line for each file it changes. In a checkout of the repository, `.eezo-version` at its root
-  wins, written by
-  `sbt publishLocalForExample` with the locally published version, and `sbt.version` comes from
-  `examples/project/build.properties`; `upgrade` refuses to run there.
+  too, and does not move the application to that release itself.
+
+  Two eezo versions are compared by their numbers first, so 0.10.0 is newer than 0.9.0. With
+  the same numbers, a prerelease is older than the release. A prerelease has a `-` right after
+  the numbers, as in `0.5.0-RC1` or `0.5.0-M1`. Thus an application on 0.5.0 that is offered
+  0.5.0-RC1 stops with exit code 1, and an application on 0.5.0-RC1 moves to 0.5.0. Two
+  prereleases of the same numbers have no order. A snapshot has a `+` right after the numbers,
+  as in `0.5.0+3-abcdef12-SNAPSHOT`, the version that sbt-dynver gives a checkout. A snapshot is
+  equal to the release of its numbers, not older and not newer. Thus the release moves an
+  application on the snapshot, and `eezo upgrade-project` in a checkout moves an application on
+  the release to the snapshot.
+
+  The command reads a version only when it is a quoted literal, in one of these spellings:
+  `"io.eezo" %% "eezo-http" % "0.5.0"` for a dependency, `"io.eezo" % "eezo-testkit_3" % "0.5.0"`
+  for a dependency that names its Scala suffix, and `"io.eezo" % "sbt-eezo" % "0.5.0"` for the
+  plugin. It also reads `EezoVersion.value` in `build.sbt` and in `project/plugins.sbt` when
+  `project/project/EezoVersion.scala` sets it to a literal, as the site does. A declaration that
+  runs over several lines is read as one, and a comment is never read or rewritten. The command
+  reads every eezo version before it writes a file. When it cannot move one of them, it moves
+  none, because a project with the plugin on one release and a library on another does not load.
+  It stops with exit code 1, before it touches `project/build.properties`, leaves the project as
+  it is, and says what to set by hand. This occurs when:
+
+  - A line of `build.sbt` names `"io.eezo"` outside a comment, and the command cannot read a
+    version from it: a version from a `val` or another expression, or another spelling, such as
+    `%%%`. The message gives each such line with its number, as `build.sbt:6:` and its text. An
+    organization or an exclusion rule that names `"io.eezo"` also stops the command. Such a line
+    stops each later `upgrade` too, so make each move of that project by hand.
+  - `project/plugins.sbt` pins `sbt-eezo`, but `build.sbt` names no `"io.eezo"` outside a
+    comment, because the dependencies are in `project/Dependencies.scala`, for example.
+  - `project/project/EezoVersion.scala` pins an older release, and the plugin line or a
+    dependency reads `EezoVersion.value`. The message gives the file and the release to set. Run
+    `eezo upgrade-project` again after that edit.
+  - The plugin line takes its version from a value that is no literal in that file, such as a
+    system property. Then the command cannot tell which release the project is on.
+
+  A directory is an eezo project when `build.sbt` names `"io.eezo"` outside a comment,
+  `project/plugins.sbt` names `sbt-eezo`, or `project/project/EezoVersion.scala` pins a release.
+  The installer gives every directory with a `build.sbt` or a `project/plugins.sbt` to
+  `eezo upgrade-project`, and that command changes no other directory and says nothing about it.
+
+  When the release is on sbt 2, and `project/build.properties` is not there, is empty, has no
+  `sbt.version` line, or has an `sbt.version` line with no value, the command does not write that
+  file. A line that starts with `#` is a comment, so an `sbt.version` in it counts as no line.
+  The command moves the eezo versions and prints one line that gives the `sbt.version` to set in
+  `project/build.properties` by hand, with exit code 0. It prints one line for each file it changes. In a checkout of the
+  repository, `.eezo-version` at its root wins, written by `sbt publishLocalForExample` with the
+  locally published version, and `sbt.version` comes from `examples/project/build.properties`;
+  `upgrade` refuses to run there.
 - **`~/.eezo/tools/`** is the sbt plugin's rather than the launcher's: the tools it fetches,
   one directory per version. Today that is the Tailwind CLI, `tailwindcss-<version>/`, which
   `eezoTailwind` downloads once and every project on the machine shares. `EEZO_HOME` moves it with
