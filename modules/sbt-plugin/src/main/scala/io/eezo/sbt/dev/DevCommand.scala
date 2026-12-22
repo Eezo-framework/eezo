@@ -104,6 +104,12 @@ private[sbt] object DevCommand {
         .left
         .map(projectRefusal)
 
+  private[dev] def enabling(
+      refs: Seq[ProjectRef],
+      plugin: ProjectRef => Boolean
+  ): Seq[ProjectRef] =
+    refs.filter(plugin)
+
   private def idsIn(build: URI, refs: Seq[ProjectRef]): Seq[String] =
     refs.filter(_.build == build).map(_.project)
 
@@ -227,8 +233,10 @@ private[sbt] object DevCommand {
 
   private def pluginProjects(extracted: Extracted): Seq[ProjectRef] = {
     val stylesheet = EezoPlugin.autoImport.eezoTailwindInput
-    extracted.structure.allProjectRefs
-      .filter(ref => extracted.getOpt(ref / stylesheet).isDefined)
+    enabling(
+      extracted.structure.allProjectRefs,
+      ref => extracted.getOpt(ref / stylesheet).isDefined
+    )
   }
 }
 

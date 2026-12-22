@@ -150,6 +150,10 @@ class DevCommandSuite extends munit.FunSuite {
   private val todo  = sbt.ProjectRef(build, "todo")
   private val other = sbt.ProjectRef(new java.io.File("other").toURI, "hello")
 
+  test("the plugin projects are those that enable the plugin, and no other") {
+    assertEquals(DevCommand.enabling(Seq(root, lib, hello), _ == hello), Seq(hello))
+  }
+
   test("a project that enables the plugin stays the console's project") {
     assertEquals(DevCommand.selected(enabled = true, hello, "root", Seq(hello)), Right(None))
     assertEquals(DevCommand.selected(enabled = true, root, "root", Nil), Right(None))
