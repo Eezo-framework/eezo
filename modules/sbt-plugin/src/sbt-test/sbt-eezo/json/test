@@ -1,3 +1,5 @@
+> aStreamThatDoesNotEndIsRefused
+> aStreamThatCannotBeReadIsRefused
 > aFirstFailureIsJsonOnly
 > aRepeatedFailureIsJsonOnly
 > aRepeatedFailureIsOnePlainDiagnostic

@@ -38,7 +38,7 @@ class TerminalAccessSuite extends FunSuite {
     }
   }
 
-  private def isRegistered(logger: String): Boolean = {
+  private def canAttachAppender(logger: String): Boolean = {
     val appender = ConsoleAppender(ConsoleAppender.generateName(), ConsoleOut.NullConsoleOut)
     LoggerContext.globalContext.addAppender(logger, appender -> Level.Info)
     LoggerContext.globalContext.appenders(logger).nonEmpty
@@ -60,9 +60,9 @@ class TerminalAccessSuite extends FunSuite {
   test("the quiet logger is registered in sbt while the body runs and not after it") {
     val (name, during) = TerminalAccess.withQuietGlobalLog((new Screen).state) { quiet =>
       val name = quiet.globalLogging.full.name
-      (name, isRegistered(name))
+      (name, canAttachAppender(name))
     }
-    assertEquals((during, isRegistered(name)), (true, false))
+    assertEquals((during, canAttachAppender(name)), (true, false))
   }
 
   test("the quiet logger is not registered in sbt after a body that throws") {
@@ -74,7 +74,7 @@ class TerminalAccessSuite extends FunSuite {
         throw failure
       }
     }
-    assertEquals((thrown, isRegistered(name)), (failure, false))
+    assertEquals((thrown, canAttachAppender(name)), (failure, false))
   }
 
   test("the labels are those of the two progress attributes in the sbt of the floor") {

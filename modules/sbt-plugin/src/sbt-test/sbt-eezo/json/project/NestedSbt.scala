@@ -1,6 +1,7 @@
 import java.io.{File, InputStream}
 import java.util.concurrent.TimeUnit
 import scala.io.Source
+import scala.util.control.NonFatal
 
 final case class NestedSbt(stdout: Vector[String], stderr: Vector[String]) {
 
@@ -23,23 +24,35 @@ object NestedSbt {
     val arguments = properties ++ Seq("-jar", sys.props("java.class.path")) ++ commands
     val builder   = new ProcessBuilder((java +: arguments)*).directory(directory)
     builder.environment.put("CI", "true")
+    capture(builder)
+  }
+
+  def capture(builder: ProcessBuilder): NestedSbt = {
     val process = builder.start()
     process.getOutputStream.close()
-    val stdout   = new Drain(process.getInputStream)
-    val stderr   = new Drain(process.getErrorStream)
+    val stdout   = new Drain("stdout", process.getInputStream)
+    val stderr   = new Drain("stderr", process.getErrorStream)
     val finished = process.waitFor(TimeoutMinutes, TimeUnit.MINUTES)
     if (!finished) process.destroyForcibly()
     stdout.join(DrainMillis)
     stderr.join(DrainMillis)
-    val sbt = NestedSbt(stdout.lines, stderr.lines)
-    if (finished) sbt else sbt.fail("the nested sbt did not end")
+    val drains = Seq(stdout, stderr)
+    val open   = drains.find(_.isAlive)
+    val sbt    = NestedSbt(stdout.lines, stderr.lines)
+    if (!finished) sbt.fail("the nested sbt did not end")
+    open.foreach(drain => sbt.fail(s"the nested sbt's ${drain.stream} did not end"))
+    for (drain <- drains; cause <- drain.failure)
+      throw new RuntimeException(s"the nested sbt's ${drain.stream} could not be read", cause)
+    sbt
   }
 
-  private final class Drain(in: InputStream) extends Thread {
-    @volatile var lines: Vector[String] = Vector.empty
+  private final class Drain(val stream: String, in: InputStream) extends Thread {
+    @volatile var lines: Vector[String]      = Vector.empty
+    @volatile var failure: Option[Throwable] = None
     setDaemon(true)
     start()
     override def run(): Unit =
-      Source.fromInputStream(in, "UTF-8").getLines().foreach(line => lines = lines :+ line)
+      try Source.fromInputStream(in, "UTF-8").getLines().foreach(line => lines = lines :+ line)
+      catch { case NonFatal(error) => failure = Some(error) }
   }
 }

@@ -30,6 +30,39 @@ def demandJsonOnly(base: File): Unit = {
   if (!events.exists(holdsTheCompileError)) sbt.fail(s"no failed event holds: $compileError")
 }
 
+def refusalOf(script: String): Throwable =
+  scala.util.Try(NestedSbt.capture(new ProcessBuilder("sh", "-c", script))) match {
+    case scala.util.Failure(refusal) => refusal
+    case scala.util.Success(sbt)     => sys.error(s"a capture with no refusal: $script, $sbt")
+  }
+
+def demandMessage(refusal: Throwable, message: String): Unit =
+  if (refusal.getMessage != message)
+    sys.error(s"expected the refusal: $message\nbut got: ${refusal.getMessage}")
+
+def demandUnreadable(script: String, stream: String): Unit = {
+  val refusal = refusalOf(script)
+  demandMessage(refusal, s"the nested sbt's $stream could not be read")
+  if (!refusal.getCause.isInstanceOf[java.nio.charset.MalformedInputException])
+    sys.error(s"not the read exception as the cause: ${refusal.getCause}")
+}
+
+TaskKey[Unit]("aStreamThatDoesNotEndIsRefused") := Def.uncached {
+  demandMessage(
+    refusalOf("echo out; sleep 20 2>/dev/null & sleep 1"),
+    "the nested sbt's stdout did not end\nstdout:\nout\nstderr:"
+  )
+  demandMessage(
+    refusalOf("echo err >&2; sleep 20 >/dev/null & sleep 1"),
+    "the nested sbt's stderr did not end\nstdout:\nstderr:\nerr"
+  )
+}
+
+TaskKey[Unit]("aStreamThatCannotBeReadIsRefused") := Def.uncached {
+  demandUnreadable("echo out; sleep 1; printf '\\377\\n'", "stdout")
+  demandUnreadable("echo err >&2; sleep 1; printf '\\377\\n' >&2", "stderr")
+}
+
 TaskKey[Unit]("aFirstFailureIsJsonOnly") := Def.uncached(demandJsonOnly(baseDirectory.value))
 
 TaskKey[Unit]("aRepeatedFailureIsJsonOnly") := Def.uncached(demandJsonOnly(baseDirectory.value))
