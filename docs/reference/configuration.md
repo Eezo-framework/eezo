@@ -163,7 +163,8 @@ build names no class, it prints nothing and exits with code 0.
 | member | default | read |
 |---|---|---|
 | `routes: RouteTable` | abstract | when `serve` runs |
-| `port: Int` | 8080 | at boot |
+| `host: Option[String]` | `None` (all interfaces) | at boot and in `dev` |
+| `port: Int` | 8080 | at boot and in `dev` |
 | `maxBodySize: Long` | 1 MiB | at boot; also the WebSocket text message cap |
 | `secret: Secret` | `Secret.fromEnv()` | once, when `serve` boots |
 | `problems: PartialFunction[Throwable, Problem]` | empty | per failure |
@@ -172,6 +173,9 @@ build names no class, it prints nothing and exits with code 0.
 
 `serve(table, dev)` is `protected final` and is the only way to start the server. An
 overridden `boot` that still wants to serve calls it.
+
+`host` accepts an IPv4 address, an IPv6 address or a hostname that resolves to a local
+address. If the server cannot bind to that address, startup fails.
 
 ## `DbApp`, through `DbInit`
 

@@ -41,6 +41,11 @@ trait HttpApp extends ConfigApp {
   /** Where [[boot]]'s default and the `dev` command serve. */
   def port: Int = 8080
 
+  /** The local IP address or hostname to listen on in both boot and dev. None listens on all
+    * interfaces. Use `Some("127.0.0.1")` for IPv4 loopback only.
+    */
+  def host: Option[String] = HttpConfig.DefaultHost
+
   /** The request body cap, and the WebSocket text message cap with it. */
   def maxBodySize: Long = HttpConfig.DefaultMaxBodySize
 
@@ -84,10 +89,17 @@ trait HttpApp extends ConfigApp {
     * until it stops. `dev` turns the listing and the reload client on.
     */
   protected final def serve(table: RouteTable, dev: Boolean = false): Unit =
-    HttpServer.run(
-      port,
-      table ++ RouteTable(frameworkRoutes),
-      HttpConfig(maxBodySize, dev, problems, secret, layout, markers = dev && DevMarkers.enabled)
+    HttpServer.run(port, table ++ RouteTable(frameworkRoutes), httpConfig(dev))
+
+  private[http] final def httpConfig(dev: Boolean): HttpConfig =
+    HttpConfig(
+      maxBodySize,
+      dev,
+      problems,
+      secret,
+      layout,
+      markers = dev && DevMarkers.enabled,
+      host = host
     )
 
   /** What `dev` serves. The umbrella overrides it to run the drift check first and serve the drift

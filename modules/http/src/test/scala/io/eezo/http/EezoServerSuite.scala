@@ -1,8 +1,12 @@
 package io.eezo.http
 
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.channels.ServerSocketChannel
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
@@ -10,6 +14,7 @@ import java.util.concurrent.TimeUnit
 
 import io.eezo.core.html.Html
 import io.eezo.core.html.Tags.*
+import org.eclipse.jetty.server.ServerConnector
 import org.eclipse.jetty.util.thread.VirtualThreadPool
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler
 
@@ -30,6 +35,72 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
         )
       )
     )
+
+  private def withBoundAddress(config: HttpConfig)(
+      use: ((bound: InetSocketAddress, host: Option[String], port: Int)) => Unit
+  ): Unit = {
+    val server = HttpServer.start(0, hello, config)
+    try {
+      val connector = server.jetty.getConnectors.head.asInstanceOf[ServerConnector]
+      val channel   = connector.getTransport.asInstanceOf[ServerSocketChannel]
+      val bound     = channel.getLocalAddress.asInstanceOf[InetSocketAddress]
+      use((bound = bound, host = Option(connector.getHost), port = server.port))
+    } finally server.stop()
+  }
+
+  private def assertReachable(bound: InetSocketAddress, port: Int, target: String): Unit = {
+    assert(port > 0)
+    assertEquals(bound.getPort, port)
+    val uri     = new URI("http", null, target, port, "/hello", null, null)
+    val request = HttpRequest.newBuilder(uri).timeout(requestTimeout).build()
+    assertEquals(client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode(), 200)
+  }
+
+  test("the default listener binds all interfaces") {
+    assertEquals(HttpConfig().host, None)
+    withBoundAddress(HttpConfig()) { case (bound, host, port) =>
+      assertEquals(host, None)
+      assert(bound.getAddress.isAnyLocalAddress)
+      assertReachable(bound, port, target = "127.0.0.1")
+    }
+  }
+
+  test("dev also binds all interfaces by default") {
+    withBoundAddress(HttpConfig(dev = true)) { case (bound, host, port) =>
+      assertEquals(host, None)
+      assert(bound.getAddress.isAnyLocalAddress)
+      assertReachable(bound, port, target = "127.0.0.1")
+    }
+  }
+
+  test("dev binds only the requested IPv4 loopback on an ephemeral port") {
+    val config = HttpConfig(dev = true, host = Some("127.0.0.1"))
+    withBoundAddress(config) { case (bound, host, port) =>
+      assertEquals(host, config.host)
+      assertEquals(bound.getAddress, InetAddress.getByName("127.0.0.1"))
+      assertReachable(bound, port, target = "127.0.0.1")
+    }
+  }
+
+  test("the listener binds IPv6 loopback when available") {
+    val available = try {
+      new ServerSocket(0, 1, InetAddress.getByName("::1")).close()
+      true
+    } catch { case _: java.net.SocketException => false }
+    assume(available)
+    val config = HttpConfig(host = Some("::1"))
+    withBoundAddress(config) { case (bound, host, port) =>
+      assertEquals(host, config.host)
+      assertEquals(bound.getAddress, InetAddress.getByName("::1"))
+      assertReachable(bound, port, target = "::1")
+    }
+  }
+
+  test("a malformed IPv6 literal fails startup without a wildcard fallback") {
+    intercept[java.io.IOException] {
+      HttpServer.start(0, hello, HttpConfig(host = Some("[::invalid]"))).stop()
+    }
+  }
 
   test("run blocks until stop brings the server down, then returns and frees the port") {
     // `run` hands back no handle, so it goes on its own thread and `stop` is the way back. That

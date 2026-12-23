@@ -324,10 +324,20 @@ class HttpAppSuite extends munit.FunSuite {
 
   test("every server setting is an override with the server's own default") {
     val app = new Recording
+    assertEquals(app.host, HttpConfig.DefaultHost)
     assertEquals(app.port, 8080)
     assertEquals(app.maxBodySize, HttpConfig.DefaultMaxBodySize)
     assert(!app.problems.isDefinedAt(new RuntimeException("anything")))
     assertEquals(app.layout, Layout.plain)
+  }
+
+  test("HttpApp propagates the host override in normal and dev mode") {
+    val app = new Recording {
+      override def host: Option[String] = Some("127.0.0.1")
+      override def secret: Secret       = HttpConfig.DefaultSecret
+    }
+    assertEquals(app.httpConfig(dev = false).host, app.host)
+    assertEquals(app.httpConfig(dev = true).host, app.host)
   }
 
   test("the asset route is a framework route, so every way of serving carries it") {
