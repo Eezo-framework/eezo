@@ -5,8 +5,10 @@
 # An application that exits without serving: a failed command, from the same project.
 -> eezoDev --once
 > currentProjectIsRoot
+> globalLogIsTheOneOfSbt
 
 # One that serves: a successful command, from the same project.
 $ touch app/serve
 > eezoDev --once
 > currentProjectIsRoot
+> globalLogIsTheOneOfSbt

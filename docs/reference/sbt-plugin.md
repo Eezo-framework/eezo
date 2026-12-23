@@ -76,13 +76,18 @@ the same name in sbt's environment; never a variable under `EEZO_`, and never to
 command.
 A `reload` of the build strands the running child until sbt exits, and makes a fresh secret.
 
-The console runs sbt's tasks under a session with console logging and the progress bars off,
-since the screen is its own; a failed compile's log is still in `last compile`. It reads the
-terminal through sbt's own terminal layer, the one the sbt shell uses, so `eezoDev` typed at the
-shell works the same as from the launcher, and `q` hands the terminal back. It refuses to run
-behind sbt's thin client, which an sbt 2 project gets from the `sbt` script by default, because
-the client returns at the first failed task and would leave the loop running in a server nobody
-sees: `sbt --server eezoDev` there, or `eezo dev`, which passes the flag.
+The console runs sbt's tasks under a session with console logging and the progress bars off, since
+the screen is its own, and drops what sbt writes to its global log. The log of a compile that failed
+is still in `last compile`. When the same failure repeats, sbt takes it from its cache and does not
+compile, so it adds nothing there, and `last compile` shows the log of an earlier compile or
+nothing. The errors pane, the plain lines and the `failed` event hold the diagnostics each time.
+
+The console reads the terminal through sbt's own terminal layer, the one the sbt shell uses, so
+`eezoDev` typed at the shell works the same as from the launcher, and `q` hands the terminal back,
+with sbt's logging as it was. It refuses to run behind sbt's thin client, which an sbt 2 project
+gets from the `sbt` script by default, because the client returns at the first failed task and would
+leave the loop running in a server nobody sees: `sbt --server eezoDev` there, or `eezo dev`, which
+passes the flag.
 
 `dev` is the http layer's command, so `eezoDev` on a `DbApp` prints the unknown command line on
 every save. A job's rerun-on-save loop is sbt's own `~run`.

@@ -1,0 +1,3 @@
+> aFirstFailureIsJsonOnly
+> aRepeatedFailureIsJsonOnly
+> aRepeatedFailureIsOnePlainDiagnostic
