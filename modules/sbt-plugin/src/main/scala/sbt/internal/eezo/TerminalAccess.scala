@@ -3,24 +3,11 @@ package sbt.internal.eezo
 import sbt.State
 import sbt.internal.util.AttributeKey
 import sbt.internal.util.Terminal
+import sbt.util.LoggerContext
 
-/** The handful of `sbt.internal.util.Terminal` members the dev console needs that sbt marks
-  * `private[sbt]`, and the two state attributes, re-exported from a package under `sbt` so the
-  * qualifier admits them.
-  *
-  * This is the one file of the plugin that lives outside `io.eezo.sbt`, and the only place that
-  * touches sbt's terminal layer by name: every other file reaches the terminal through it, so an
-  * sbt release that renames one of these members breaks exactly one file. The bytecode of each
-  * member is public in sbt 2.1, and a plugin classloader seals no packages, so the access is
-  * honoured at runtime as well as by the compiler.
-  *
-  * Why these and not jline directly: sbt owns the system terminal and the thread that pumps its
-  * input, and a second `TerminalBuilder.terminal()` in the same JVM would race it for every byte.
-  * Reading through sbt's own `Terminal` is how sbt's `~` watch reads its keys, and it is the only
-  * reader that cooperates with sbt's shell when the console is started from inside it.
-  *
-  * Public, not `private[sbt]`: that qualifier would admit root `sbt` and refuse `io.eezo.sbt`, the
-  * package every caller lives in. Nothing outside the plugin's jar has a reason to find it.
+/** The access of the dev console to the terminal of sbt, to its task progress and to its global
+  * logger. Take the terminal from [[current]]. Run the tasks of the console on a state from
+  * [[withoutProgress]], inside [[withQuietGlobalLog]].
   */
 object TerminalAccess {
 
@@ -74,6 +61,20 @@ object TerminalAccess {
     */
   def withoutProgress(state: State): State =
     progressKeys(state.attributes.keys).foldLeft(state)((without, key) => without.remove(key))
+
+  /** `f` with `state` under a global logger that writes nowhere: what sbt logs outside the streams
+    * of a task, the errors of a failed compile that it repeats from its cache for one, reaches
+    * neither the terminal nor sbt's global log file. Run in `f` every task whose output must not
+    * reach the terminal, and wait there for each thread that runs one. Go on with `state`
+    * afterwards, and not with a state that `f` was given or made, which stays silent.
+    */
+  def withQuietGlobalLog[T](state: State)(f: State => T): T = {
+    val quiet = LoggerContext.globalContext.logger(QuietLogger, None, None)
+    try f(state.copy(globalLogging = state.globalLogging.copy(full = quiet)))
+    finally LoggerContext.globalContext.remove(QuietLogger)
+  }
+
+  private val QuietLogger = "eezo-dev-quiet"
 
   val ProgressLabels: Set[String] = Set("activeTaskProgress", "currentCommandProgress")
 

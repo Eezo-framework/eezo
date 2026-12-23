@@ -152,12 +152,6 @@ private[sbt] object DevCommand {
   ): State = {
     val stylesheet = EezoPlugin.autoImport.eezoTailwindInput
 
-    // The session the console's tasks run under: console logging off, since the screen is the
-    // console's. Errors still reach the streams appender, so `last compile` works after a failed
-    // build as it always did. Set in every scope a task's streams could read it from, because
-    // sbt's own default is not in `Global`: sbt 1 sets it per project, and sbt 2 reads it closer
-    // to the compile than that. The super shell is a state attribute, not a setting, and goes
-    // separately below.
     val silent               = new PrintStream(new OutputStream { def write(b: Int): Unit = () })
     val project              = extracted.currentRef
     def quietOut: ConsoleOut = ConsoleOut.printStreamOut(silent)
@@ -182,24 +176,26 @@ private[sbt] object DevCommand {
     // The stylesheet is the one input outside those directories: `eezoTailwind` reads it as a
     // resource generator, and `~` learns of it through `watchTriggers`, which this watch does not
     // read. Watched whether or not it exists yet, so adding Tailwind to a running project counts.
-    val files            = Seq(extracted.get(stylesheet))
-    val (s1, jvmOptions) = extracted.runTask(Compile / run / javaOptions, still)
-    val loop             = new Loop(
-      state = s1,
-      project = extracted.get(name),
-      base = base,
-      watched = watched,
-      files = files,
-      ignored = Seq(extracted.get(target)),
-      javaHome = extracted.get(Compile / run / javaHome),
-      jvmOptions = jvmOptions,
-      terminal = terminal,
-      interactive = flags.interactive,
-      json = flags.json,
-      once = flags.once,
-      direct = direct
-    )
-    val ok = loop.run()
+    val files = Seq(extracted.get(stylesheet))
+    val ok    = TerminalAccess.withQuietGlobalLog(still) { silenced =>
+      val (s1, jvmOptions) = extracted.runTask(Compile / run / javaOptions, silenced)
+      val loop             = new Loop(
+        state = s1,
+        project = extracted.get(name),
+        base = base,
+        watched = watched,
+        files = files,
+        ignored = Seq(extracted.get(target)),
+        javaHome = extracted.get(Compile / run / javaHome),
+        jvmOptions = jvmOptions,
+        terminal = terminal,
+        interactive = flags.interactive,
+        json = flags.json,
+        once = flags.once,
+        direct = direct
+      )
+      loop.run()
+    }
     ending(flags.once, ok)(state.fail, state)
   }
 

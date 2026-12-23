@@ -14,3 +14,12 @@ Global / commands += Command.command("currentProjectIsRoot") { state =>
     state.fail
   }
 }
+
+Global / commands += Command.command("globalLogIsTheOneOfSbt") { state =>
+  val logger = state.globalLogging.full.name
+  if (logger.startsWith("GlobalLogging")) state
+  else {
+    println(s"the global logger is $logger and not the one of sbt")
+    state.fail
+  }
+}
