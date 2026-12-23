@@ -9,8 +9,11 @@
 One handwritten route and no database. `src/main/scala/app/Hello.scala` defines `def hello`, and
 the sbt plugin turns the file's name into `GET /hello` in a generated `io.eezo.generated.Routes`,
 which `Main.scala` names as its `routes`. That override is the whole entry point: `HttpApp` brings
-`main`, the server and its overrides (`port`, `maxBodySize`, `problems`), and the two commands of
+`main`, the server and its overrides (`host`, `port`, `maxBodySize`, `problems`), and the two commands of
 the http layer.
+
+By default, hello listens on port 8080 on all network interfaces.
+Override `host` and `port` in `Main` to configure where hello listens.
 
 ```bash
 sbt publishLocalForExample      # once, at the repository root

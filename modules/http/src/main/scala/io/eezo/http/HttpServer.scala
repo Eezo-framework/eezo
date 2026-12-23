@@ -165,7 +165,11 @@ private[eezo] object HttpServer {
       server.jetty.start()
       // The dev console's last boot line, after the bind so that it is never printed for a port
       // that was taken. `println` like the listing: this is the developer's console, not the log.
-      if (config.dev) println(s"serving on http://localhost:$port")
+      if (config.dev) {
+        val host = config.host.getOrElse("localhost")
+        val name = if (host.contains(":") && !host.startsWith("[")) s"[$host]" else host
+        println(s"serving on http://$name:${server.port}")
+      }
       server.jetty.join()
     } finally {
       running = None
@@ -220,6 +224,7 @@ private[eezo] object HttpServer {
 
     val server    = new Server(pool)
     val connector = new ServerConnector(server)
+    config.host.foreach(connector.setHost)
     connector.setPort(port)
     server.addConnector(connector)
 
