@@ -2,6 +2,7 @@ import sjsonnew.shaded.scalajson.ast.unsafe.{JArray, JObject, JString, JValue}
 import sjsonnew.support.scalajson.unsafe.Parser
 
 val compileError = "value unknownToTheJsonTest is not a member of String"
+val errorPath    = "src/main/scala/Main.scala"
 
 def field(json: JValue, name: String): Option[JValue] = json match {
   case JObject(fields) => fields.find(_.field == name).map(_.value)
@@ -12,7 +13,10 @@ def holdsTheCompileError(event: JObject): Boolean =
   field(event, "event").contains(JString("failed")) &&
     field(event, "diagnostics").exists {
       case JArray(diagnostics) =>
-        diagnostics.exists(field(_, "message").contains(JString(compileError)))
+        diagnostics.exists { diagnostic =>
+          field(diagnostic, "message").contains(JString(compileError)) &&
+          field(diagnostic, "path").contains(JString(errorPath))
+        }
       case _ => false
     }
 
@@ -27,7 +31,8 @@ def demandJsonOnly(base: File): Unit = {
       case _                    => sbt.fail(s"not one JSON object: $line")
     }
   }
-  if (!events.exists(holdsTheCompileError)) sbt.fail(s"no failed event holds: $compileError")
+  if (!events.exists(holdsTheCompileError))
+    sbt.fail(s"no failed event holds: $compileError, at $errorPath")
 }
 
 def refusalOf(script: String): Throwable =
