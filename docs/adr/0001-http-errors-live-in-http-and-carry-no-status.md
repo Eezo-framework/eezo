@@ -2,7 +2,7 @@
 
 **Status:** accepted
 
-eezo uses exceptions as its failure channel, so a derived `show` can throw `NotFound` and get a 404 without inventing a return type. The set is nine sealed exceptions (`NotFound`, `MethodNotAllowed`, `BadRequest`, `Unauthorized`, `Forbidden`, `UnprocessableContent`, `PayloadTooLarge`, `NotImplemented`, `InternalServerError`) and it lives in `modules/http`, not in `modules/core`, even though `core`'s own comment in `build.sbt` originally promised to hold the framework's errors. None of them carries a `status` field or a `headers` field: the status is decided by an exhaustive match at the request boundary, where the `Problem` value that becomes the response is built.
+eezo uses exceptions as its failure channel, so a derived `show` can throw `NotFound` and get a 404 without inventing a return type. The set is ten sealed exceptions (`NotFound`, `MethodNotAllowed`, `BadRequest`, `Unauthorized`, `Forbidden`, `Conflict`, `UnprocessableContent`, `PayloadTooLarge`, `NotImplemented`, `InternalServerError`) and it lives in `modules/http`, not in `modules/core`, even though `core`'s own comment in `build.sbt` originally promised to hold the framework's errors. None of them carries a `status` field or a `headers` field: the status is decided by an exhaustive match at the request boundary, where the `Problem` value that becomes the response is built.
 
 ## Considered options
 

@@ -2,7 +2,7 @@ package io.eezo.http.api
 
 import scala.annotation.implicitNotFound
 
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 
 /** How a model reads from and shows as JSON on an API route, the way [[io.eezo.http.Form]] is how
   * it reads from and shows as a form.
@@ -37,6 +37,18 @@ trait Serde[A] {
     * and the seam has no way to name which.
     */
   def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, A]
+
+  /** Like [[deserialize(body, decided)]], additionally supplying a decided optimistic locking
+    * version when the caller (such as `create`, or `update` reading `If-Match`) owns it.
+    */
+  def deserialize(
+      body: Array[Byte],
+      decided: Map[String, Id[Any]],
+      version: Option[(String, Version)]
+  ): Either[Serde.Failure, A] = {
+    val _ = version
+    deserialize(body, decided)
+  }
 
   /** For a model whose key the caller owns and nothing else decided. Concrete, so an instance
     * written by hand implements one decided read and not two that could disagree.

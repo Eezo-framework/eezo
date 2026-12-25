@@ -1,0 +1,13 @@
+* text eol=lf
+
+*.scala text
+*.sbt text
+*.properties text
+*.java text
+*.xml text
+*.json text
+*.md text
+*.yml text
+*.yaml text
+*.dockerfile text
+*.sh text
