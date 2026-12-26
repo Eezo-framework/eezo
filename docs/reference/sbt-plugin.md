@@ -115,7 +115,9 @@ its save knows which `built` or `failed` answers it.
 | `command` | `command`, `status` (`started` or `finished`); when finished, `code`, `ok`, `summary` and the command's own JSON answer as `result` |
 
 A diagnostic is `path`, `line`, `column`, `severity` (`error`, `warning` or `info`), `message`
-and `rendered`, the compiler's own excerpt with the caret, or null.
+and `rendered`, the compiler's own excerpt with the caret, or null. The `path` is relative to the
+build root, for a generated source under `target/out` too, and absolute for a file outside the
+build root.
 
 ## The stylesheet
 

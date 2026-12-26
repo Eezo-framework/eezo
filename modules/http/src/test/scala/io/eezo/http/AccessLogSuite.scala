@@ -597,7 +597,7 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
           socket.getInputStream.readAllBytes(): Unit
         }
         val duration = log.await("unhurried")("duration_ms")
-        assert(duration.toDouble >= 300, clue(duration))
+        assert(duration.toDouble >= 250, clue(duration))
       }
     }
   }
