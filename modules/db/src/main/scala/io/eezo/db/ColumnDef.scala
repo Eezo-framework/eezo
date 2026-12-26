@@ -3,7 +3,7 @@ package io.eezo.db
 /** The runtime description of one column, produced by the `Table` macro.
   *
   * This type deliberately renders no DDL. Every `create table`, `alter table`, and `create index`
-  * in the framework comes out of `schema.Ddl`, driven by a `Change` — the fresh-database path
+  * in the framework comes out of `schema.Ddl`, driven by a `Change`, the fresh database path
   * included, via `Differ.diff(SchemaSnap(Nil), _)`. One renderer means the migration path and the
   * reset path cannot drift apart (BACKLOG §4).
   */
@@ -65,8 +65,8 @@ final case class TableDef(
     * Setting the key to the value it already has is a no-op, and it buys the one thing that
     * matters: `encode` can be reused exactly as it is. A `set` clause that skipped the key would
     * need its own column ordering, and that is a second ordering decision to keep in step with
-    * `decode` — the same trap DESIGN §9.4 avoids for the select list. The key is bound once more at
-    * the end, for the `where`.
+    * `decode`, the same trap DESIGN §9.4 avoids for the select list. The key is bound once more
+    * after the columns, for the `where`. A version column is bound after the key.
     */
   def updateById: String = {
     val sets = columns.map(c => s"${c.quoted} = ?").mkString(", ")
@@ -89,7 +89,7 @@ final case class TableDef(
     *
     * The owner comes **after** the key in the three keyed statements, so a caller binds the key
     * where it always bound it and the owner last. For the update that means after every column the
-    * `set` clause writes, the key, and then the owner.
+    * `set` clause writes, the key, the version if present, and then the owner.
     */
   def selectAllOrderedByIdOwnedBy(owner: ColumnDef): String =
     s"${selectWhere(s"${owner.quoted} = ?")} order by ${idColumn.quoted}"

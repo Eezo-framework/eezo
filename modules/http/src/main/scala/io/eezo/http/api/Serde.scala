@@ -25,6 +25,14 @@ trait Serde[A] {
     */
   def serialize(value: A): String
 
+  /** Writes a model with its version field. A versioned model's instance must override this method
+    * if its ordinary writer can omit that field.
+    */
+  def serialize(value: A, version: Option[(String, Version)]): String = {
+    val _ = version
+    serialize(value)
+  }
+
   /** For a payload with no key, or one whose key the client is allowed to choose. */
   def deserialize(body: Array[Byte]): Either[Serde.Failure, A]
 
@@ -39,7 +47,8 @@ trait Serde[A] {
   def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, A]
 
   /** Like [[deserialize(body, decided)]], additionally supplying a decided optimistic locking
-    * version when the caller (such as `create`, or `update` reading `If-Match`) owns it.
+    * version when the caller (such as `create`, or `update` reading `If-Match`) owns it. The
+    * default ignores the version. An instance for a versioned model must override this method.
     */
   def deserialize(
       body: Array[Byte],
@@ -50,9 +59,18 @@ trait Serde[A] {
     deserialize(body, decided)
   }
 
-  /** For a model whose key the caller owns and nothing else decided. Concrete, so an instance
-    * written by hand implements one decided read and not two that could disagree.
+  /** Reads a versioned update. A hand written instance must override this method to require the
+    * version when `expected` is absent and to refuse a body version that disagrees with it.
     */
+  def deserializeUpdate(
+      body: Array[Byte],
+      decided: Map[String, Id[Any]],
+      field: String,
+      expected: Option[Version]
+  ): Either[Serde.Failure, A] =
+    deserialize(body, decided, expected.map(field -> _))
+
+  /** For a model whose key the caller owns and nothing else decided. */
   final def deserialize(body: Array[Byte], key: Id[A]): Either[Serde.Failure, A] =
     deserialize(body, Map("id" -> Id[Any](key.value)))
 }
@@ -62,12 +80,12 @@ object Serde {
   /** Why a body did not become a model, as one reason and never a list: the JSON libraries an
     * adapter wraps stop at the first wrong field, so a list would promise what none of them gives.
     *
-    * Two kinds, because a client needs to know which of its mistakes to fix. The kinds follow the
-    * split the HTML routes already make between a request eezo cannot decode and one that decodes
-    * and does not fit.
+    * The kinds distinguish a request eezo cannot decode, one that decodes and does not fit, and a
+    * version that disagrees with the one supplied in a header.
     */
   enum Failure {
     case Malformed(reason: String)
     case Unfit(reason: String)
+    case Mismatched(reason: String)
   }
 }

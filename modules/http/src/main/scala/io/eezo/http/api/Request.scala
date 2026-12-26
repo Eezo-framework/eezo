@@ -56,9 +56,10 @@ final case class Request(
     */
   def as[A](using serde: Serde[A]): A =
     serde.deserialize(body) match {
-      case Right(value)                          => value
-      case Left(Serde.Failure.Malformed(reason)) => throw BadRequest(reason)
-      case Left(Serde.Failure.Unfit(reason))     => throw UnprocessableContent(reason)
+      case Right(value)                           => value
+      case Left(Serde.Failure.Malformed(reason))  => throw BadRequest(reason)
+      case Left(Serde.Failure.Unfit(reason))      => throw UnprocessableContent(reason)
+      case Left(Serde.Failure.Mismatched(reason)) => throw BadRequest(reason)
     }
 }
 

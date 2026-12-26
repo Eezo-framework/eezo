@@ -26,7 +26,7 @@ trait Table[T] {
   def cols: ColsOf[T]
 
   /** The row's primary key, read from the mandatory `id` field. Emitted by the macro, because only
-    * it knows the field exists — the trait cannot express "has an `id`".
+    * it knows the field exists; the trait cannot express "has an `id`".
     */
   def idOf(value: T): Id[T]
 

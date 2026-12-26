@@ -70,6 +70,6 @@ class VersionDbSuite extends FunSuite {
       """
     )
     assert(errors.nonEmpty)
-    assert(errors.exists(_.message.contains("multiple `Version` fields")))
+    assert(errors.exists(_.message == "A model can have at most one `Version` field."))
   }
 }

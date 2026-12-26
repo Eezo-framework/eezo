@@ -1,6 +1,8 @@
 package io.eezo.http
 
 import scala.collection.mutable
+import scala.compiletime.summonFrom
+import scala.deriving.Mirror
 
 import io.eezo.core.{Id, OwnedStore, OwnerOf, Store, Version}
 
@@ -13,16 +15,41 @@ import io.eezo.core.{Id, OwnedStore, OwnerOf, Store, Version}
   *
   * Named for its implementation rather than `Store`, so that `core`'s trait is the only thing in
   * the build called `Store` and a call site never needs a package to say which one it means. The
-  * type is public only because generated code has to name it. No user writes it by hand.
+  * Generated code builds a store for the model. A handwritten mount can do the same with
+  * [[forModel]], or supply a version reader and writer explicitly.
   */
 object InMemoryStore {
 
-  /** A store of its own, sharing nothing with any other. That is what makes a test that calls the
-    * generated `Routes.table()` start from an empty world with no reset step.
+  /** An unversioned store of its own, sharing nothing with any other. For a versioned model, use
+    * [[forModel]] or supply a version reader and writer instead.
     */
-  def apply[A](): Store[A] = new Impl[A]
+  def apply[A](): Store[A] = new Impl[A](None)
 
-  /** One owner's rows, held by this call alone.
+  /** A versioned store. Updates compare the supplied version and write its successor atomically. */
+  def apply[A](get: A => Version, set: (A, Version) => A): Store[A] =
+    new Impl[A](Some((get, set)))
+
+  /** Builds a store for a model, using its version field when it has one. */
+  inline def forModel[A]: Store[A] = summonFrom {
+    case m: Mirror.ProductOf[A] => forProduct(Model.versionIndex[A], m)
+    case _                      => apply[A]()
+  }
+
+  /** Builds a store from a product mirror and the position of its version field. */
+  def forProduct[A](versionIndex: Int, mirror: Mirror.ProductOf[A]): Store[A] =
+    if (versionIndex < 0) apply[A]()
+    else
+      apply[A](
+        row => row.asInstanceOf[Product].productElement(versionIndex).asInstanceOf[Version],
+        (row, version) => {
+          val values = row.asInstanceOf[Product].productIterator.toArray[Any]
+          values(versionIndex) = version
+          mirror.fromProduct(Tuple.fromArray(values))
+        }
+      )
+
+  /** One owner's rows, held by this call alone. This store is unversioned. For a versioned model,
+    * use [[scopedForModel]] or [[scopedFrom]] and its owner specific view.
     *
     * Unlike `JdbcStore.owned`, which narrows the very table `JdbcStore[A]()` already reads, this
     * call has nowhere to take somebody else's rows from: its only argument is the `OwnerOf`, so the
@@ -39,18 +66,26 @@ object InMemoryStore {
     * `ownerOf.get` is the comparison, so a model whose owner field is an `Id[User]` is scoped by
     * `Id`'s own equality and nothing here learns what a user is.
     */
-  def owned[A, V](ownerOf: OwnerOf[A, V]): OwnedStore[A, V] = narrowing(new Impl[A], ownerOf)
+  def owned[A, V](ownerOf: OwnerOf[A, V]): OwnedStore[A, V] = narrowing(apply[A](), ownerOf)
 
-  /** The pair an owned model's routes are mounted over: the whole table for the actions ownership
-    * does not cover, and the narrowing for the ones it does, over one set of rows.
+  /** An unversioned pair an owned model's routes are mounted over: the whole table for the actions
+    * ownership does not cover, and the narrowing for the ones it does, over one set of rows. For a
+    * versioned model, use [[scopedForModel]] or [[scopedFrom]] instead.
     *
     * One call rather than two, because two would be two maps: a derived `index` reading a store no
     * `create` ever wrote to is an empty page that no test of either half on its own would catch.
     */
   def scoped[A, V](ownerOf: OwnerOf[A, V]): Scoped[A] = {
-    val rows = new Impl[A]
-    Scoped(rows, narrowing(rows, ownerOf))
+    scopedFrom(apply[A](), ownerOf)
   }
+
+  /** An owned model's whole store and its owner specific views. */
+  inline def scopedForModel[A, V](ownerOf: OwnerOf[A, V]): Scoped[A] =
+    scopedFrom(forModel[A], ownerOf)
+
+  /** The whole store paired with owner specific views of those same rows. */
+  def scopedFrom[A, V](rows: Store[A], ownerOf: OwnerOf[A, V]): Scoped[A] =
+    Scoped(rows, narrowing(rows, ownerOf))
 
   /** One owner's view of rows somebody else holds.
     *
@@ -67,32 +102,9 @@ object InMemoryStore {
     * The check and the write it guards are taken under the rows' own monitor, which is [[Impl]]'s,
     * so a foreign row cannot become the caller's between the two.
     */
-  private[http] trait VersionAware[A] {
-    def updateVersioned(key: Id[A], row: A, get: A => Version, set: (A, Version) => A): Boolean
-  }
-
-  private[eezo] def updateRow[A](
-      store: Store[A],
-      key: Id[A],
-      row: A,
-      versionOf: A => Option[Version],
-      withVersion: (A, Version) => A
-  ): Boolean =
-    versionOf(row) match {
-      case Some(_) =>
-        store match {
-          case va: VersionAware[A] @unchecked =>
-            va.updateVersioned(key, row, r => versionOf(r).get, withVersion)
-          case _ =>
-            store.update(key, row)
-        }
-      case None =>
-        store.update(key, row)
-    }
-
   private[http] def narrowing[A, V](rows: Store[A], ownerOf: OwnerOf[A, V]): OwnedStore[A, V] =
     new OwnedStore[A, V] {
-      def by(owner: V): Store[A] = new Store[A] with VersionAware[A] {
+      def by(owner: V): Store[A] = new Store[A] {
 
         def all(): Seq[A] = rows.all().filter(mine)
 
@@ -105,19 +117,6 @@ object InMemoryStore {
 
         def update(key: Id[A], row: A): Boolean =
           rows.synchronized(find(key).isDefined && rows.update(key, row))
-
-        def updateVersioned(
-            key: Id[A],
-            row: A,
-            get: A => Version,
-            set: (A, Version) => A
-        ): Boolean =
-          rows.synchronized {
-            find(key).isDefined && (rows match {
-              case va: VersionAware[A] @unchecked => va.updateVersioned(key, row, get, set)
-              case _                              => rows.update(key, row)
-            })
-          }
 
         def delete(key: Id[A]): Boolean =
           rows.synchronized(find(key).isDefined && rows.delete(key))
@@ -139,7 +138,7 @@ object InMemoryStore {
     * and `all()` iterating while another thread inserts is the corruption this exists to prevent,
     * which a per-operation atomicity guarantee does not cover.
     */
-  private final class Impl[A] extends Store[A] with VersionAware[A] {
+  private final class Impl[A](version: Option[(A => Version, (A, Version) => A)]) extends Store[A] {
 
     private val rows: mutable.TreeMap[String, A] = mutable.TreeMap.empty
 
@@ -155,19 +154,10 @@ object InMemoryStore {
     def update(key: Id[A], row: A): Boolean =
       synchronized {
         val at = slot(key)
-        if (!rows.contains(at)) false
-        else {
-          val _ = rows.put(at, row)
-          true
-        }
-      }
-
-    def updateVersioned(key: Id[A], row: A, get: A => Version, set: (A, Version) => A): Boolean =
-      synchronized {
-        val at = slot(key)
         rows.get(at) match {
-          case Some(existing) if get(existing) == get(row) =>
-            val _ = rows.put(at, set(row, get(row).next))
+          case Some(existing) if version.forall { case (get, _) => get(existing) == get(row) } =>
+            val updated = version.fold(row) { case (get, set) => set(row, get(row).next) }
+            val _       = rows.put(at, updated)
             true
           case _ => false
         }

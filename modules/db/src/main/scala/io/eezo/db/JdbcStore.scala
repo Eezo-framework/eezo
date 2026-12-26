@@ -75,7 +75,7 @@ object JdbcStore {
   private final class Impl[A](t: Table[A]) extends Store[A] {
 
     /** Ordered by primary key, as the trait promises. `Crud`'s own `all` is deliberately unordered
-      * — db's query DSL is where a caller states an order — so this reaches for its own statement
+      * (db's query DSL is where a caller states an order) so this reaches for its own statement
       * rather than borrowing that one.
       */
     def all(): Seq[A] =

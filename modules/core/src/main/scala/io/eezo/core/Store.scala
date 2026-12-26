@@ -24,8 +24,8 @@ trait Store[A] {
     */
   def insert(key: Id[A], row: A): Unit
 
-  /** Replaces the row under `key`. `false` when there is none, which is what a derived `update`
-    * turns into a 404 without reading the row back first.
+  /** Replaces the row under `key`. Returns `false` when there is none. For a versioned store, also
+    * returns `false` when the version is stale; a successful update stores its successor.
     */
   def update(key: Id[A], row: A): Boolean
 

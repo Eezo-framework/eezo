@@ -18,9 +18,9 @@ object TableMacro {
   def derive[T: Type](using q: Quotes): Expr[Table[T]] = new Expansion[T].table
 
   /** One expansion of `derives Table` for `T`. The checks run in this order: the case class checks
-    * of `Structure` and then no fields and no `id`, while the fields below are read; then the type
-    * of `id`, and then the first field with no `Column` given, while `table` runs. A model that
-    * breaks several rules is refused for the first one.
+    * of `Structure` and then no fields and no `id`, while the fields below are read; then the
+    * version field count, the type of `id`, and the first field with no `Column` given. A model
+    * that breaks several rules is refused for the first one.
     */
   private final class Expansion[T: Type](using val q: Quotes) {
     import q.reflect.*
@@ -77,14 +77,14 @@ object TableMacro {
     private def columnName[A: Type](f: s.FieldInfo): Expr[String] =
       Expr(TableRules.columnName(f.name, refTarget[A].isDefined))
 
-    private val versionFields = fields.zipWithIndex.filter(_._1.tpe =:= TypeRepr.of[Version])
-    if (versionFields.size > 1)
-      report.errorAndAbort(
-        s"${sym.name} has multiple `Version` fields (${versionFields.map(_._1.name).mkString(", ")}). " +
-          "At most one `Version` field is allowed per table.",
-        versionFields(1)._1.pos
+    private val versionIndices =
+      fields.zipWithIndex.collect { case (field, i) if field.tpe =:= TypeRepr.of[Version] => i }
+    private val versionField = TableRules
+      .versionIndex(versionIndices)
+      .fold(
+        message => report.errorAndAbort(message, fields(versionIndices(1)).pos),
+        _.map(i => fields(i) -> i)
       )
-    private val versionField = versionFields.headOption
 
     private def columnDef(f: s.FieldInfo): Expr[ColumnDef] =
       f.tpe.asType match {

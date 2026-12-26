@@ -32,6 +32,6 @@ Live produces no `EezoException`, on purpose: a socket has no status to give, so
 
 The `require` on the session cookie size, in `SessionCookie.encode`, is a defect. It runs inside the request boundary's `try`, so it reaches the browser as a 500, writes no cookie, and its message, which says to store a key in the session and the data elsewhere, reaches the log and the dev page. The bare `IllegalStateException` sites and `db`'s named subclasses of it, `EscapedScope`, `OffThread` and `ReentrantScope`, are the defect shape and stay as they are.
 
-The `problems` hook stays for an application's own exceptions, tried after eezo's set and before the 500 fallback, as 0001 said. It is where an application answers a 409 or a 422 that eezo does not model.
+The `problems` hook stays for an application's own exceptions, tried after eezo's set and before the 500 fallback, as 0001 said. It is where an application answers failures that eezo does not model.
 
 Recorded in full on [issue #197](https://github.com/Eezo-framework/eezo/issues/197).

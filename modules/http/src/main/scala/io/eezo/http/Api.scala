@@ -122,8 +122,6 @@ object Api {
       ownership: Ownership[A]
   ) {
 
-    private given api.Serde[A] = serde
-
     private def member(key: Id[A]): Url = collection / key.show
 
     /** Where the owner sits in the row, found once. [[Ownership]] is built before this and has
@@ -149,15 +147,21 @@ object Api {
         request: Request,
         key: Id[A],
         existing: Option[A],
-        decidedVersion: Option[Version]
+        decidedVersion: Option[Version],
+        update: Boolean = false
     ): A = {
       val owner                         = ownership.owner(request, existing)
       val decided: Map[String, Id[Any]] = Map("id" -> Id[Any](key.value)) ++ owner
       val verArg                        = model.versionField.zip(decidedVersion)
-      val row                           = serde.deserialize(request.body, decided, verArg) match {
-        case Right(row)                                => row
-        case Left(api.Serde.Failure.Malformed(reason)) => throw BadRequest(reason)
-        case Left(api.Serde.Failure.Unfit(reason))     => throw UnprocessableContent(reason)
+      val reading                       =
+        if (update && model.versionField.isDefined)
+          serde.deserializeUpdate(request.body, decided, model.versionField.get, decidedVersion)
+        else serde.deserialize(request.body, decided, verArg)
+      val row = reading match {
+        case Right(row)                                 => row
+        case Left(api.Serde.Failure.Malformed(reason))  => throw BadRequest(reason)
+        case Left(api.Serde.Failure.Unfit(reason))      => throw UnprocessableContent(reason)
+        case Left(api.Serde.Failure.Mismatched(reason)) => throw BadRequest(reason)
       }
       val owned       = ownerIndex.zip(owner).map { case (at, (_, who)) => at -> who }
       val withIdOwner = model.set(row, (model.keyIndex -> key) +: owned.toSeq*)
@@ -170,9 +174,21 @@ object Api {
     private def withEtag(response: Response, row: A): Response =
       etagOf(row).fold(response) { case (k, v) => response.withHeader(k, v) }
 
+    private def json(row: A): String =
+      serde.serialize(row, model.versionField.zip(model.versionOf(row)))
+
+    private def jsonResponse(status: Int, row: A): Response =
+      Response(status, Seq.empty, Body.Json(json(row)))
+
     private def parseIfMatch(request: Request): Option[Version] =
       request.header("If-Match").map { raw =>
-        val stripped = raw.trim.stripPrefix("W/").trim.stripPrefix("\"").stripSuffix("\"")
+        val text     = raw.trim
+        val quoted   = """^(?:W/)?"([^"]*)"$""".r
+        val stripped = text match {
+          case quoted(value)                                            => value
+          case value if !value.contains('"') && !value.startsWith("W/") => value
+          case _ => throw BadRequest("If-Match is not a valid tag")
+        }
         summon[Parser[Version]].read(stripped) match {
           case Right(v)  => v
           case Left(why) => throw BadRequest(s"If-Match $why")
@@ -184,7 +200,7 @@ object Api {
       */
     private def index: Handler = request => {
       val rows = ownership.storeFor(request, Action.Index).all()
-      Response(200, Seq.empty, Body.Json(rows.map(serde.serialize).mkString("[", ",", "]")))
+      Response(200, Seq.empty, Body.Json(rows.map(json).mkString("[", ",", "]")))
     }
 
     private def show: Handler = request => {
@@ -193,14 +209,14 @@ object Api {
         .storeFor(request, Action.Show)
         .find(key)
         .getOrElse(ownership.missing(request, key, Action.Show))
-      withEtag(Response.Ok(row), row)
+      withEtag(jsonResponse(200, row), row)
     }
 
     private def create: Handler = request => {
       val key = Id.gen[A]()
       val row = read(request, key, None, model.versionIndex.map(_ => Version.initial))
       ownership.storeFor(request, Action.Create).insert(key, row)
-      withEtag(Response.Created(row).withHeader("Location", member(key)), row)
+      withEtag(jsonResponse(201, row).withHeader("Location", member(key)), row)
     }
 
     /** The row is read before it is written and never after, so a body that fails leaves the stored
@@ -210,15 +226,15 @@ object Api {
     private def update: Handler = request => {
       val key     = request.param[Id[A]]("id")
       val target  = ownership.storeFor(request, Action.Update)
-      val ifMatch = parseIfMatch(request)
-      val row     = read(request, key, ownership.keeping(request, key, target), ifMatch)
-      if (!InMemoryStore.updateRow(target, key, row, model.versionOf, model.withVersion)) {
+      val ifMatch = model.versionIndex.flatMap(_ => parseIfMatch(request))
+      val row = read(request, key, ownership.keeping(request, key, target), ifMatch, update = true)
+      if (!target.update(key, row)) {
         if (model.versionIndex.isDefined && target.find(key).isDefined)
           throw Conflict(s"${model.name} was modified by another request")
         ownership.missing(request, key, Action.Update)
       }
       val returned = model.versionOf(row).fold(row)(v => model.withVersion(row, v.next))
-      withEtag(Response.Ok(returned), returned)
+      withEtag(jsonResponse(200, returned), returned)
     }
 
     /** A 204 carries no body, so the server names no content type for it. */

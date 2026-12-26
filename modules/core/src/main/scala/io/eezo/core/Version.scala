@@ -1,10 +1,7 @@
 package io.eezo.core
 
-/** A row's optimistic concurrency version, incremented on every update.
-  *
-  * It lives in `core` because both `db` and `http` need it and neither sees the other: `db` stores
-  * it as a `bigint` and checks it on `update`, while `http` carries it across forms, API payloads,
-  * and ETags.
+/** A model with one field of this type checks its version on update. A new row starts at
+  * [[Version.initial]]. A model may have at most one `Version` field.
   */
 opaque type Version = Long
 

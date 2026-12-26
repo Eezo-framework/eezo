@@ -81,6 +81,15 @@
           "primaryKey": false,
           "checks": [],
           "references": null
+        },
+        {
+          "name": "version",
+          "type": "bigint",
+          "nullable": false,
+          "primaryKey": false,
+          "checks": [],
+          "references": null,
+          "default": "1"
         }
       ],
       "indexes": []

@@ -67,7 +67,7 @@ private[http] object Model {
     * fold to a constant, and a refusal that names the derivation the user wrote reads as theirs.
     */
   inline def of[A](inline derivation: String)(using m: Mirror.ProductOf[A]): Model[A] = {
-    val vIdx = versionIndex[m.MirroredElemTypes](0, -1)
+    val vIdx = versionIndex[A]
     new Model[A](
       constValue[m.MirroredLabel],
       constValueTuple[m.MirroredElemLabels].toList.map(_.asInstanceOf[String]),
@@ -77,21 +77,7 @@ private[http] object Model {
     )
   }
 
-  private[http] inline def versionIndex[Types <: Tuple](
-      inline soFar: Int,
-      inline found: Int
-  ): Int =
-    inline erasedValue[Types] match {
-      case _: EmptyTuple     => found
-      case _: (tpe *: types) =>
-        inline erasedValue[tpe] match {
-          case _: Version =>
-            inline if (found >= 0)
-              error("A model can have at most one `Version` field.")
-            else versionIndex[types](soFar + 1, soFar)
-          case _ => versionIndex[types](soFar + 1, found)
-        }
-    }
+  private[http] inline def versionIndex[A]: Int = ${ VersionMacro.index[A] }
 
   /** The index of the field named `id`, which has to be typed `Id[A]`.
     *

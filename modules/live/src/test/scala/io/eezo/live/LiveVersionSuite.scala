@@ -30,15 +30,7 @@ class LiveVersionSuite extends FunSuite {
 
       case "save" =>
         val candidate = Doc(s.id, s.version, s.draftTitle)
-        if (
-          InMemoryStore.updateRow(
-            store,
-            s.id,
-            candidate,
-            d => Some(d.version),
-            (d, v) => d.copy(version = v)
-          )
-        ) {
+        if (store.update(s.id, candidate)) {
           val updated = store.find(s.id).get
           s.copy(version = updated.version, conflict = None, savedCount = s.savedCount + 1)
         } else {
@@ -56,15 +48,7 @@ class LiveVersionSuite extends FunSuite {
         s.conflict match {
           case Some(latest) =>
             val candidate = Doc(s.id, latest.version, s.draftTitle)
-            if (
-              InMemoryStore.updateRow(
-                store,
-                s.id,
-                candidate,
-                d => Some(d.version),
-                (d, v) => d.copy(version = v)
-              )
-            ) {
+            if (store.update(s.id, candidate)) {
               val updated = store.find(s.id).get
               s.copy(version = updated.version, conflict = None, savedCount = s.savedCount + 1)
             } else {
@@ -94,7 +78,7 @@ class LiveVersionSuite extends FunSuite {
   }
 
   test("two live tabs editing the same record detect stale version and recover cleanly") {
-    val store = InMemoryStore[Doc]()
+    val store = InMemoryStore[Doc](_.version, (doc, version) => doc.copy(version = version))
     val id    = Id.gen[Doc]()
     store.insert(id, Doc(id, Version.initial, "Initial"))
 
@@ -124,5 +108,16 @@ class LiveVersionSuite extends FunSuite {
     assertEquals(s2.conflict, None)
     assertEquals(s2.version, Version(3L))
     assertEquals(store.find(id).map(_.title), Some("Tab 2 Draft"))
+  }
+
+  test("conflict banner binds reload and optional overwrite events") {
+    assertEquals(
+      Live.conflictBanner("Stale", "reload", Some("overwrite")).render,
+      """<div class="eezo-conflict" role="alert"><p>Stale</p><button type="button" data-eezo-click="reload">Reload latest</button><button type="button" data-eezo-click="overwrite">Overwrite</button></div>"""
+    )
+    assertEquals(
+      Live.conflictBanner("Stale", "reload").render,
+      """<div class="eezo-conflict" role="alert"><p>Stale</p><button type="button" data-eezo-click="reload">Reload latest</button></div>"""
+    )
   }
 }

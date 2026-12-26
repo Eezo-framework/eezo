@@ -58,7 +58,7 @@ object FormErrors {
 )
 trait Form[A] {
 
-  /** Declaration order, with the key absent. */
+  /** Declaration order, with the key and version absent. */
   def fields: Seq[FormField]
 
   /** One record's fields paired with their values, as a `show` page renders them.
@@ -67,12 +67,12 @@ trait Form[A] {
     * inputs use unless the Field gives the pages a text of its own, so a show page and the edit
     * form for the same record cannot disagree about one field's text. The alternative, reading
     * `productElement(i).toString`, prints `Some(3)` for an `Option` field and disagrees on the
-    * spot. The key is absent, exactly as it is from [[fields]].
+    * spot. The key and version are absent, exactly as they are from [[fields]].
     */
   def show(value: A): Seq[(FormField, String)]
 
   /** The whole `<form>`, including its submit button, the CSRF token and, when the verb needs one,
-    * `_method`.
+    * `_method`. A version in `value` or `raw` is rendered as a hidden input.
     *
     * `token` is the request's, `request.csrf` inside a handler and `Csrf.Token.gen()` in a test
     * that renders outside one. It sits after `value` and before the defaulted parameters because it
@@ -80,7 +80,8 @@ trait Form[A] {
     *
     * `raw` is submitted text, winning field by field over `value`. A rejected submission has no `A`
     * to render from, which is why it was rejected, so without `raw` the user gets an empty form
-    * back with error messages beside it and their typing gone.
+    * back with error messages beside it and their typing gone. `banner` is an optional message
+    * rendered above the fields.
     *
     * `action` is a union rather than two overloads because only one alternative of an overloaded
     * method may carry default arguments, and `errors` and `raw` have them. A `String` is a finished
@@ -100,10 +101,10 @@ trait Form[A] {
     *
     * `key` is the caller's, and is required exactly when the model has a key field. Extra keys in
     * `data` are ignored, which is what lets `_method` and `_csrf` travel in the same body without
-    * either being declared here.
+    * either being declared here. A missing version becomes [[Version.initial]].
     *
     * @throws BadRequest
-    *   if the key is present but will not decode.
+    *   if the key or version is present but will not decode.
     * @throws IllegalArgumentException
     *   if the model has a key and the caller supplied none. That is a bug in the caller rather than
     *   bad input, so it is not a `FormErrors`.
@@ -163,7 +164,7 @@ object Form {
     * anonymous class lives in `make`, which is compiled once.
     */
   inline def derived[A](using m: Mirror.ProductOf[A]): Form[A] = {
-    val vIdx = Model.versionIndex[m.MirroredElemTypes](0, -1)
+    val vIdx = Model.versionIndex[A]
     make[A](
       constValue[m.MirroredLabel],
       constValueTuple[m.MirroredElemLabels].toList.map(_.asInstanceOf[String]),

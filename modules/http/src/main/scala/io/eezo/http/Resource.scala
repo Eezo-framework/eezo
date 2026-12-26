@@ -4,7 +4,7 @@ import scala.annotation.implicitNotFound
 import scala.compiletime.summonFrom
 import scala.deriving.Mirror
 
-import io.eezo.core.{Id, Store}
+import io.eezo.core.{Id, Store, Version}
 import io.eezo.core.html.{Attrs, Html, Url}
 import io.eezo.core.html.Tags.*
 
@@ -300,7 +300,9 @@ object Resource {
     private def create: Handler = request => {
       val key = Id.gen[A]()
       submit(request, key, s"New $modelName", collection, Method.POST) { record =>
-        ownership.storeFor(request, Action.Create).insert(key, record)
+        ownership
+          .storeFor(request, Action.Create)
+          .insert(key, model.withVersion(record, Version.initial))
         Right(())
       }
     }
@@ -366,7 +368,7 @@ object Resource {
         Method.PUT,
         ownership.keeping(request, key, target)
       ) { record =>
-        if (InMemoryStore.updateRow(target, key, record, model.versionOf, model.withVersion))
+        if (target.update(key, record))
           Right(())
         else
           model.versionField.flatMap(vf => target.find(key).map(vf -> _)) match {

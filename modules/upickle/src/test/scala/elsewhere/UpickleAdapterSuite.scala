@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets
 
 import upickle.default.{ReadWriter, readwriter}
 
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 import io.eezo.http.api.Serde
 import io.eezo.json.upickle.given
 
@@ -35,6 +35,8 @@ final case class Line(sku: String, quantity: Int)
 final case class Entry(id: Id[Entry], owner: Id[Product], count: Long)
 
 final case class Note(text: Option[String])
+
+final case class Versioned(title: String, revision: Version = Version.initial)
 
 final class Fixed[A](text: String) extends Serde[A] {
   def serialize(value: A): String                              = text
@@ -92,6 +94,49 @@ class UpickleAdapterSuite extends munit.FunSuite {
     assertEquals(
       unfit(serde.deserialize(bytes("""{"nome":"y"}"""))),
       "missing keys in dictionary: name at $"
+    )
+  }
+
+  test("a versioned write includes the version even when it has its default value") {
+    val serde = summon[Serde[Versioned]]
+    assertEquals(
+      serde.serialize(Versioned("First"), Some("revision" -> Version.initial)),
+      """{"title":"First","revision":1}"""
+    )
+    assertEquals(
+      serde.serialize(Versioned("Next", Version(2)), Some("revision" -> Version(2))),
+      """{"title":"Next","revision":2}"""
+    )
+  }
+
+  test("a versioned update requires a version unless the caller supplies one") {
+    val serde = summon[Serde[Versioned]]
+    val body  = bytes("""{"title":"First"}""")
+    assertEquals(
+      serde.deserializeUpdate(body, Map.empty, "revision", None),
+      Left(Serde.Failure.Unfit("revision is required"))
+    )
+    assertEquals(
+      serde.deserializeUpdate(body, Map.empty, "revision", Some(Version.initial)),
+      Right(Versioned("First"))
+    )
+    assertEquals(
+      serde.deserializeUpdate(
+        bytes("""{"title":"First","revision":1}"""),
+        Map.empty,
+        "revision",
+        None
+      ),
+      Right(Versioned("First"))
+    )
+    assertEquals(
+      serde.deserializeUpdate(
+        bytes("""{"title":"First","revision":1}"""),
+        Map.empty,
+        "revision",
+        Some(Version(2))
+      ),
+      Left(Serde.Failure.Mismatched("If-Match does not match revision"))
     )
   }
 

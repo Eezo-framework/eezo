@@ -456,7 +456,7 @@ class RouteGeneratorSuite extends munit.FunSuite {
   test("with no database on the classpath every model's store is the in-memory one") {
     val emitted = RouteGenerator.render(Seq.empty, widget, dbOnClasspath = false)
     assert(clue(emitted).contains("private inline def storeFor[A]: io.eezo.core.Store[A] ="))
-    assert(clue(emitted).contains("io.eezo.http.InMemoryStore[A]()"))
+    assert(clue(emitted).contains("io.eezo.http.InMemoryStore.forModel[A]"))
     assert(clue(emitted).contains("storeFor[models.Widget]"))
     // Not one mention of db anywhere. `io.eezo.db.Table` does not resolve in an application that
     // has no database on its classpath, so a branch naming it would fail that application's own
@@ -469,8 +469,8 @@ class RouteGeneratorSuite extends munit.FunSuite {
       clue(emitted).contains(
         "  private inline def storeFor[A]: io.eezo.core.Store[A] =\n" +
           "    scala.compiletime.summonFrom {\n" +
-          "      case o: io.eezo.http.Owned[A, ?] => io.eezo.http.InMemoryStore.scoped(o.ownerOf)\n" +
-          "      case _                           => io.eezo.http.InMemoryStore[A]()\n" +
+          "      case o: io.eezo.http.Owned[A, ?] => io.eezo.http.InMemoryStore.scopedForModel(o.ownerOf)\n" +
+          "      case _                           => io.eezo.http.InMemoryStore.forModel[A]\n" +
           "    }"
       )
     )
@@ -494,7 +494,7 @@ class RouteGeneratorSuite extends munit.FunSuite {
     assert(clue(emitted).contains("io.eezo.http.Scoped("))
     // An owned model with no `Table` is scoped in memory, the same per-model decision the
     // unscoped arm below it makes.
-    assert(clue(emitted).contains("case _ => io.eezo.http.InMemoryStore.scoped(o.ownerOf)"))
+    assert(clue(emitted).contains("case _ => io.eezo.http.InMemoryStore.scopedForModel(o.ownerOf)"))
   }
 
   test("with eezo-db on the classpath the compiler picks per model, off the model's Table") {
@@ -506,7 +506,7 @@ class RouteGeneratorSuite extends munit.FunSuite {
     )
     // The fallback stays, because a database on the classpath says nothing about whether any one
     // model derives `Table`.
-    assert(clue(emitted).contains("io.eezo.http.InMemoryStore[A]()"))
+    assert(clue(emitted).contains("io.eezo.http.InMemoryStore.forModel[A]"))
     assert(clue(emitted).contains("storeFor[models.Widget]"))
   }
 
