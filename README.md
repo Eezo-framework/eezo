@@ -330,6 +330,23 @@ on Maven Central. Releasing is `bin/release <version>` on `dev`: it bumps the ve
 docs quote, fast forwards `main`, and pushes the tag that publishes the artifacts and deploys the
 site.
 
+### Security reports
+
+[`SECURITY.md`](SECURITY.md) tells a reporter how to report a vulnerability. This is what the
+maintainers do when a report arrives. Both maintainers triage, and no module has an owner. The
+first who sees a report writes the acknowledgement. One writes the fix and the other reviews it in
+the private fork of the advisory. A security release has this order:
+
+1. Run `bin/gate` locally on the fix. A temporary private fork possibly does not run CI.
+2. Merge the fix on `dev` and run `bin/release` for the new patch in the same session, with no
+   other pull request between the two.
+3. When the artifact is on Maven Central, publish the advisory with the fixed version.
+4. Add a "Security" section to the release notes, with a link to the advisory and credit to the
+   reporter.
+
+Request a CVE from the advisory when the defect lets an attacker cross a security boundary. Nobody
+gets advance notice.
+
 ## Licence
 
 Eezo is released under the [MIT License](LICENSE), copyright 2026 Riccardo Cardin and Daniel
