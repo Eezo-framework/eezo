@@ -84,9 +84,9 @@ Under `/eezo`, on every eezo server:
 eezo logs through the JDK's `System.Logger`. Jetty and HikariCP log through SLF4J, and the
 http and db artifacts each bring `slf4j-jdk14` so those lines land in `java.util.logging` too.
 One backend, one format on stderr, nothing configured. The loggers are `io.eezo.http`,
-`io.eezo.http.access`, `io.eezo.db` and `io.eezo.live`, beside `org.eclipse.jetty` and
-`com.zaxxer.hikari`. [Using Logback](../how-to/use-logback.md) is the swap, and it's two build
-lines that have to go together.
+`io.eezo.http.access`, `io.eezo.db`, `io.eezo.live` and `io.eezo.auth`, beside
+`org.eclipse.jetty` and `com.zaxxer.hikari`. [Using Logback](../how-to/use-logback.md) is the
+swap, and it's two build lines that have to go together.
 
 ### The request id
 

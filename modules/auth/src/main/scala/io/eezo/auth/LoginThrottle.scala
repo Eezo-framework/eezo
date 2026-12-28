@@ -1,0 +1,176 @@
+package io.eezo.auth
+
+import java.time.Duration
+import java.util.Locale
+import java.util.concurrent.Semaphore
+import java.util.concurrent.locks.ReentrantLock
+
+import scala.collection.mutable
+
+import io.eezo.http.SourceIps
+
+private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val now: () => Long) {
+
+  import LoginThrottle.{Admission, Entry, Keys, Result}
+
+  private val lock    = new ReentrantLock()
+  private val entries = mutable.LinkedHashMap.empty[String, Entry]
+  private val window  = limits.window.toNanos
+  private val places  = new Semaphore(limits.inProgress + limits.waiting)
+  private val turns   = new Semaphore(limits.inProgress, true)
+  private var warned  = false
+
+  def attempt(ips: SourceIps, email: String)(matches: => Boolean): Result = {
+    val keys = Keys.of(ips, email)
+    limitedByFailures(keys).getOrElse(queued(keys, matches))
+  }
+
+  def keys: List[String] = locked(entries.keysIterator.toList)
+
+  private def limitedByFailures(keys: Keys): Option[Result] =
+    atOnce(limited(keys, _, _.failures))
+
+  private def queued(keys: Keys, matches: => Boolean): Result =
+    if (places.tryAcquire())
+      try inTurn(keys, matches)
+      finally places.release()
+    else Result.Busy
+
+  private def inTurn(keys: Keys, matches: => Boolean): Result = {
+    turns.acquire()
+    try admit(keys).fold(identity, checked(keys, _, matches))
+    finally turns.release()
+  }
+
+  private def checked(keys: Keys, admission: Admission, matched: Boolean): Result = {
+    settle(keys, admission, matched)
+    if (matched) Result.Matched else Result.Rejected
+  }
+
+  private def admit(keys: Keys): Either[Result, Admission] = atOnce { at =>
+    limited(keys, at, entry => entry.failures + entry.inProgress).toLeft {
+      val admission = entriesOf(keys, at)
+      admission.both.foreach(_.inProgress += 1)
+      admission
+    }
+  }
+
+  private def settle(keys: Keys, admission: Admission, matched: Boolean): Unit = atOnce { at =>
+    admission.both.foreach(_.inProgress -= 1)
+    if (!matched) entriesOf(keys, at).both.foreach(_.failures += 1)
+  }
+
+  private def limited(keys: Keys, at: Long, count: Entry => Int): Option[Result] =
+    List(keys.pair -> limits.pair, keys.network -> limits.network)
+      .flatMap { case (key, limit) => entries.get(key).filter(count(_) >= limit) }
+      .map(entry => window - (at - entry.openedAt))
+      .maxOption
+      .map(nanos => Result.Limited(Math.ceilDiv(nanos, 1_000_000_000L)))
+
+  private def entriesOf(keys: Keys, at: Long): Admission = {
+    def entryOf(key: String): Entry = entries.getOrElse(key, open(key, keys, at))
+    Admission(entryOf(keys.pair), entryOf(keys.network))
+  }
+
+  private def open(key: String, attempt: Keys, at: Long): Entry = {
+    if (entries.size >= limits.entries) removeOldest(attempt)
+    val entry = new Entry(at)
+    entries.update(key, entry)
+    entry
+  }
+
+  private def removeOldest(attempt: Keys): Unit =
+    entries.keysIterator
+      .find(key => key != attempt.pair && key != attempt.network)
+      .foreach { oldest =>
+        val _ = entries.remove(oldest)
+        warnOnce()
+      }
+
+  private def warnOnce(): Unit =
+    if (!warned) {
+      warned = true
+      LoginThrottle.log.log(System.Logger.Level.WARNING, LoginThrottle.atMaximum(limits.entries))
+    }
+
+  private def sweep(at: Long): Unit =
+    entries.iterator
+      .takeWhile { case (_, entry) => at - entry.openedAt >= window }
+      .map { case (key, _) => key }
+      .toList
+      .foreach(entries.remove)
+
+  private def atOnce[A](body: Long => A): A = locked {
+    val at = now()
+    sweep(at)
+    body(at)
+  }
+
+  private def locked[A](body: => A): A = {
+    lock.lock()
+    try body
+    finally lock.unlock()
+  }
+}
+
+private[auth] object LoginThrottle {
+
+  private val log = System.getLogger("io.eezo.auth")
+
+  val process: LoginThrottle =
+    new LoginThrottle(Limits.defaults(PasswordVerifier.process.threads), () => System.nanoTime())
+
+  final case class Limits(
+      pair: Int,
+      network: Int,
+      window: Duration,
+      inProgress: Int,
+      waiting: Int,
+      entries: Int
+  )
+
+  object Limits {
+    def defaults(inProgress: Int): Limits = Limits(
+      pair = 5,
+      network = 25,
+      window = Duration.ofSeconds(60),
+      inProgress = inProgress,
+      waiting = 16 * inProgress,
+      entries = 100_000
+    )
+  }
+
+  enum Result {
+    case Matched
+    case Rejected
+    case Limited(seconds: Long)
+    case Busy
+  }
+
+  private def atMaximum(maximum: Int): String =
+    s"login throttling is at its maximum of $maximum entries, so it removes the oldest ones and " +
+      "forgets the failed logins they count; limit the requests to the login in the reverse proxy"
+
+  private final class Entry(val openedAt: Long) {
+    var failures: Int   = 0
+    var inProgress: Int = 0
+  }
+
+  private final case class Admission(pair: Entry, network: Entry) {
+    def both: List[Entry] = List(pair, network)
+  }
+
+  private final case class Keys(pair: String, network: String)
+
+  private object Keys {
+    def of(ips: SourceIps, email: String): Keys = {
+      val network = ips.clientNetwork.getHostAddress
+      Keys(
+        digest(s"pair $network ${email.trim.toLowerCase(Locale.ROOT)}"),
+        digest(s"network $network")
+      )
+    }
+
+    private def digest(text: String): String = Token.hash(text).value
+  }
+}
