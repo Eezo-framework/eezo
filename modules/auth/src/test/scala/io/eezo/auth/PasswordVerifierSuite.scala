@@ -187,6 +187,14 @@ class PasswordVerifierSuite extends munit.FunSuite {
     assert(threads.forall(!_.isVirtual))
   }
 
+  test("a verifier numbers its threads after the name eezo-password") {
+    val name     = new AtomicReference[String]
+    val verifier =
+      new PasswordVerifier(1, (_, _) => { name.set(Thread.currentThread().getName); true })
+    assert(verifier.matches(None, plain))
+    assertEquals(name.get, "eezo-password-0")
+  }
+
   test("a verifier thread is a daemon even when a thread that is not one starts it") {
     val verifier = new PasswordVerifier(1, (_, _) => Thread.currentThread().isDaemon)
     val daemon   = new FutureTask(() => verifier.matches(None, plain))

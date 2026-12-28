@@ -713,6 +713,16 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     }
   }
 
+  test("the first busy result writes a new warning, however late after the window it comes") {
+    val time  = new Time
+    val login = throttle(limits.copy(inProgress = 1, waiting = 0), time)
+    val held  = new Held(login, "bob@example.com", matched = true)
+    assertEquals(logged(isBusy(login)), List(queueFull))
+    time.advance(limits.window.plusSeconds(1))
+    assertEquals(logged(isBusy(login)), List(queueFull))
+    held.ends()
+  }
+
   test("busy results at one time write one warning together") {
     val login = throttle(limits.copy(inProgress = 1, waiting = 0))
     val held  = new Held(login, "bob@example.com", matched = true)
