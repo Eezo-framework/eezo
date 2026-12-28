@@ -518,6 +518,33 @@ class LoginThrottleSuite extends munit.FunSuite {
     assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
   }
 
+  test("a late failed login that puts a key above its limit leaves the key refused") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 1), time)
+    val late  = new Held(login, "ann@example.com", matched = false)
+    time.advance(limits.window)
+    fails(login, "ann@example.com", times = 1)
+    late.ends()
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("an entry is dead at the first attempt after its window, however late that attempt is") {
+    val time  = new Time
+    val login = throttle(time = time)
+    fails(login, "ann@example.com", times = 3)
+    time.advance(limits.window.plusSeconds(1))
+    assertEquals(correct(login, "ann@example.com"), Result.Matched)
+    assertEquals(login.keys, keysOf("ann@example.com"))
+  }
+
+  test("a maximum of one entry keeps the two entries of the last attempt and no other") {
+    val login = throttle(limits.copy(entries = 1))
+    fails(login, "ann@x", times = 1)
+    assertEquals(login.keys, keysOf("ann@x"))
+    assertEquals(tried(login, "bob@x", matched = false, from("192.0.2.2")), Result.Rejected)
+    assertEquals(login.keys, keysOf("bob@x", from("192.0.2.2")))
+  }
+
   test("at the maximum the oldest entry goes and the new one is counted") {
     val login = throttle(limits.copy(pair = 2, entries = 4))
     List("ann@x", "bob@x", "cid@x").foreach(fails(login, _, times = 1))
