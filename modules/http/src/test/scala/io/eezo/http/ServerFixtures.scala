@@ -72,11 +72,23 @@ trait ServerFixtures { self: munit.FunSuite =>
       maxBodySize: Long = 1.MiB,
       dev: Boolean = false,
       layout: Layout = Layout.plain,
-      problems: PartialFunction[Throwable, Problem] = HttpConfig.DefaultProblems
+      problems: PartialFunction[Throwable, Problem] = HttpConfig.DefaultProblems,
+      clientIpHeader: Option[String] = None,
+      clientIpWarning: ClientIpWarning = ClientIpWarning.ofTheProcess
   )(
       body: (HttpServer, Int) => Unit
   ): Unit = {
-    val server = reachable(routes, HttpConfig(maxBodySize, dev, problems, secret, layout))
+    val config =
+      HttpConfig(
+        maxBodySize,
+        dev,
+        problems,
+        secret,
+        layout,
+        clientIpHeader = clientIpHeader,
+        clientIpWarning = clientIpWarning
+      )
+    val server = reachable(routes, config)
     try body(server, server.port)
     finally server.stop()
   }

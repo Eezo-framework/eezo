@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 
 import io.eezo.core.html.Html
 import io.eezo.core.html.Tags.*
+import io.eezo.core.support.Captured.captured
 import org.eclipse.jetty.util.thread.VirtualThreadPool
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler
 
@@ -126,6 +127,62 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
       HttpServer.stop()
       runner.join(5000)
     }
+  }
+
+  private def bootedWith(
+      variables: Map[String, String],
+      args: List[String]
+  ): (String, List[String]) = {
+    val chosen = freePort()
+    val app    = new HttpApp {
+      override def routes: RouteTable = RouteTable(
+        Seq(
+          Route.Http(
+            Method.GET,
+            PathPattern.parse("/client"),
+            request =>
+              Response(200, Nil, Body.Bytes(request.sourceIps.client.getHostAddress.getBytes))
+          )
+        )
+      )
+      override def port: Int                                      = chosen
+      override def secret: Secret                                 = Secret.throwaway()
+      override private[eezo] def environment: Map[String, String] = variables
+    }
+    @volatile var printed = ""
+    val runner            = new Thread(
+      () => printed = captured(app.run(args))._2,
+      "eezo-client-ip-run"
+    )
+    runner.setDaemon(true)
+    runner.start()
+    val client =
+      try {
+        val _ = awaiting(chosen, HttpServer.HealthPath)
+        send(chosen, "GET", "/client", None, Seq("Fly-Client-IP" -> "198.51.100.4")).body()
+      } finally {
+        HttpServer.stop()
+        runner.join(5000)
+      }
+    (client, printed.linesIterator.map(_.replace(chosen.toString, "PORT")).toList)
+  }
+
+  private val fromTheHeader =
+    "[eezo] the Client IP comes from the Fly-Client-IP header, which EEZO_CLIENT_IP_HEADER names"
+
+  test("an application takes the Client IP header from its environment, and says so at boot") {
+    val declared = Map("EEZO_CLIENT_IP_HEADER" -> "Fly-Client-IP")
+    assertEquals(bootedWith(declared, Nil), ("198.51.100.4", List(fromTheHeader)))
+    val (client, printed) = bootedWith(declared, List("dev"))
+    assertEquals(client, "198.51.100.4")
+    assertEquals(printed.takeRight(2), List(fromTheHeader, "serving on http://localhost:PORT"))
+  }
+
+  test("an application whose environment names no Client IP header reads none") {
+    assertEquals(
+      bootedWith(Map.empty, Nil),
+      (Loopback, List("[eezo] the Client IP is the Peer IP: EEZO_CLIENT_IP_HEADER names no header"))
+    )
   }
 
   test("stop with nothing running is a no-op") {

@@ -2,6 +2,9 @@
 app = 'eezo-shop'
 primary_region = 'fra'
 
+[env]
+  EEZO_CLIENT_IP_HEADER = 'Fly-Client-IP'
+
 [deploy]
   # Runs in a one-off machine with the NEW image, before any app machine is updated. A nonzero
   # exit stops the deployment and the old version keeps serving — this is eezo's migration

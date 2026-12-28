@@ -8,6 +8,7 @@ override the entry traits offer, with their defaults. The types are in [the API]
 | variable | read by | default | notes |
 |---|---|---|---|
 | `EEZO_SECRET` | `HttpApp.secret` | a throwaway, with a WARNING | at least 32 bytes; `openssl rand -base64 32` |
+| `EEZO_CLIENT_IP_HEADER` | the server, at boot | no header: the Client IP is the Peer IP | the header in which your proxy writes the address of the client as one value, such as `Fly-Client-IP`; [the rules](#the-client-ip-header) |
 | `EEZO_DB_URL` | `DbInit.databaseUrl` | see `DATABASE_URL` | a JDBC URL, passed to the driver as written |
 | `EEZO_DB_USER` | `DbInit.databaseUser` | see `DATABASE_URL` | |
 | `EEZO_DB_PASS` | `DbInit.databasePassword` | see `DATABASE_URL` | |
@@ -27,6 +28,32 @@ parsed into them. The rules of that parse:
 
 Under `eezo dev` the sbt plugin sets `EEZO_SECRET` to one value per sbt session, unless sbt's
 own environment already has one.
+
+### The Client IP header
+
+`EEZO_CLIENT_IP_HEADER` names one header, for example `Fly-Client-IP`, `CF-Connecting-IP` or
+`X-Real-IP`. eezo takes the Client IP, `request.sourceIps.client`, from it.
+
+- The request must have exactly one value for the header, and the value must be an IPv4 or IPv6
+  address. In all other cases the Client IP is the Peer IP, the address of the connection. eezo
+  never resolves a name, and never refuses a request because of this header.
+- The case of the name has no effect. An empty variable is the same as no variable.
+- eezo trusts the header fully. The application must be reachable only from the proxy, and the proxy
+  must replace a value that the client sent. If not, each client chooses its own Client IP.
+- `X-Forwarded-For` is not supported, because it is a list and a client can write the start of it.
+  When your proxy writes only `X-Forwarded-For`, make it write a header with one value. In nginx that
+  is `proxy_set_header X-Real-IP $remote_addr;`.
+
+The server prints one line at boot that says where the Client IP comes from:
+
+| when | line |
+|---|---|
+| the variable names no header | `[eezo] the Client IP is the Peer IP: EEZO_CLIENT_IP_HEADER names no header` |
+| the variable names a header | `[eezo] the Client IP comes from the <name> header, which EEZO_CLIENT_IP_HEADER names` |
+
+A wrong name gives no error: the Client IP is then the Peer IP. For this reason the server logs one
+warning for each process, the first time a request falls back to the Peer IP and also has an
+`X-Forwarded-For` header. The warning tells you to set `EEZO_CLIENT_IP_HEADER`.
 
 ## `application.conf`
 

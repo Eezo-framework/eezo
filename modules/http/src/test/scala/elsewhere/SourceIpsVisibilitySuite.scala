@@ -35,4 +35,12 @@ class SourceIpsVisibilitySuite extends munit.FunSuite {
     )
     assertEquals(errors, "")
   }
+
+  test("an application builds the SourceIps of a request that came through a proxy") {
+    val errors = compileErrors(
+      "import java.net.InetAddress.getByName\n" +
+        "io.eezo.http.SourceIps.behindProxy(getByName(\"192.0.2.1\"), getByName(\"192.0.2.2\"))"
+    )
+    assertEquals(errors, "")
+  }
 }

@@ -104,12 +104,20 @@ header, a query parameter, a path parameter or a frame. Those are things a clien
 who is signed in is not.
 
 **`sourceIps`** is where the request comes from, as two IP addresses. `sourceIps.peer` is the
-other end of the connection, and no header changes it. `sourceIps.client` is the address eezo
-takes as the client's, and it is always equal to the peer. Behind a proxy both are the address of
-the proxy, the same for every user, so don't use the client's for authorization: `currentUser`
-answers that question. A WebSocket upgrade has the two addresses of its own connection. A request
-you build by hand has `SourceIps.loopback`, and `SourceIps.direct(address)` gives it another
-address.
+other end of the connection, and no header changes it. Behind a proxy it is the address of the
+proxy. `sourceIps.client` is the address eezo takes as the client's, and by default it is equal to
+the peer, so behind a proxy it is the same for every user. To change that, the deployment names in
+`EEZO_CLIENT_IP_HEADER` the one header in which its proxy writes the address of the client as one
+value. eezo then takes the client from that header when the request has exactly one IPv4 or IPv6
+address there, and falls back to the peer in every other case. It never resolves a name and never
+refuses a request because of the header. The header is trusted fully, so the application must be
+reachable only from the proxy; [the configuration reference](../reference/configuration.md#the-client-ip-header)
+has the rules.
+
+Don't use the client's address for authorization: `currentUser` answers that question. A WebSocket
+upgrade has two addresses of its own, read in the same way from its connection and its headers. A
+request you build by hand has `SourceIps.loopback`, `SourceIps.direct(address)` gives it another
+address, and `SourceIps.behindProxy(peer, client)` gives it two that differ.
 
 ## The response
 

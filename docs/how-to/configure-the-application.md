@@ -4,8 +4,8 @@ Give the application values of its own, such as an API key or a public address, 
 committed file and the environment. Each step below is the shop's code, from `examples/shop`.
 [Configuration from one file](../explanation/configuration.md) tells why it works this way.
 
-The framework's own variables, `EEZO_SECRET` and the database ones, stay where
-[the configuration reference](../reference/configuration.md#environment) puts them. Do not put
+The framework's own variables, `EEZO_SECRET`, `EEZO_CLIENT_IP_HEADER` and the database ones, stay
+where [the configuration reference](../reference/configuration.md#environment) puts them. Do not put
 them in the file.
 
 ## Declare a value

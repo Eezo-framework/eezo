@@ -85,16 +85,6 @@ private[live] object Origins {
 
   private val DefaultPorts = Map("http" -> 80, "https" -> 443)
 
-  /** The origin this server answers as for `request`: the scheme the browser used, which
-    * `request.secure` already knows, and the `Host` it asked for. `None` when the `Host` is missing
-    * or is not a host, so a browser is then refused unless the application listed its origin.
-    *
-    * `request.secure` trusts `X-Forwarded-Proto`, so the scheme half of this rests on a header the
-    * client can write. That is safe here for the same reason a missing `Origin` is: a browser
-    * cannot add headers to a WebSocket upgrade, and a client that can forge one is not a browser
-    * and carries no victim's cookie. Nothing else forwarded is read, `X-Forwarded-Host` included,
-    * because a proxy that rewrites `Host` is better fixed at the proxy than trusted here.
-    */
   def served(request: Request): Option[Normalised] = {
     val scheme = if (request.secure) "https" else "http"
     request.header("Host").flatMap(host => normalise(s"$scheme://$host"))
