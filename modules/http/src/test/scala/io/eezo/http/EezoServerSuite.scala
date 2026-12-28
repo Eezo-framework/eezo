@@ -185,6 +185,12 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     )
   }
 
+  test("dev prints no routes marker when the environment does not ask for the markers") {
+    val (_, printed) = bootedWith(Map.empty, List("dev"))
+    assertEquals(printed.filter(_.startsWith("eezo dev: ")), Nil)
+    assertEquals(printed.last, "serving on http://localhost:PORT")
+  }
+
   test("stop with nothing running is a no-op") {
     HttpServer.stop()
   }
@@ -278,6 +284,44 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
       )
       assertEquals(response.statusCode(), 413)
       assert(!ran)
+    }
+  }
+
+  test("a body of exactly the cap reaches the handler, and one byte more is a 413") {
+    val browser = handed()
+    val form    = s"${Csrf.Field}=${browser.token.value}"
+    val routes  = RouteTable(
+      Seq(
+        Route.Http(
+          Method.POST,
+          PathPattern.parse("/upload"),
+          request => Response.Ok(Html.text(request.body.length.toString))
+        )
+      )
+    )
+    serving(routes, maxBodySize = form.length.toLong) { (_, port) =>
+      val atTheCap = send(port, "POST", "/upload", Some(browser.cookie), form = Some(form))
+      assertEquals(atTheCap.statusCode(), 200)
+      assertEquals(atTheCap.body(), plainly(form.length.toString))
+      val over = send(port, "POST", "/upload", Some(browser.cookie), form = Some(form + "&"))
+      assertEquals(over.statusCode(), 413)
+    }
+  }
+
+  test("a body over the cap is a 413 before the rest of it arrives") {
+    serving(hello, maxBodySize = 16) { (_, port) =>
+      val socket = new java.net.Socket(Loopback, port)
+      try {
+        socket.setSoTimeout(5000)
+        socket.getOutputStream.write(
+          ("POST /hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n" + "x" * 32)
+            .getBytes(StandardCharsets.US_ASCII)
+        )
+        val reply = new java.io.BufferedReader(
+          new java.io.InputStreamReader(socket.getInputStream, StandardCharsets.US_ASCII)
+        )
+        assertEquals(reply.readLine(), "HTTP/1.1 413 Payload Too Large")
+      } finally socket.close()
     }
   }
 
