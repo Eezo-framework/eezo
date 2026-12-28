@@ -15,7 +15,8 @@ final case class Request(
     pathParams: Map[String, String],
     session: Session = Session.empty,
     secure: Boolean = false,
-    currentUser: Option[String] = None
+    currentUser: Option[String] = None,
+    sourceIps: SourceIps = SourceIps.loopback
 )
 ```
 
@@ -86,7 +87,7 @@ signature, as a `using` parameter, and the generated route table closes over it.
 there, the compile fails at the row that needs it, instead of the first request failing with
 `sys.error`.
 
-## Two facts eezo writes before you run
+## Three facts eezo writes before you run
 
 **`secure`** is whether the browser used HTTPS: the connection says so, or a proxy that
 terminated TLS says so with `X-Forwarded-Proto`. That header is trusted for this one question
@@ -101,6 +102,14 @@ It's written by the guard's wrapper on a guarded page, and by the route table's 
 a socket upgrade, in both cases before the code that reads it. It is never taken from a
 header, a query parameter, a path parameter or a frame. Those are things a client chooses, and
 who is signed in is not.
+
+**`sourceIps`** is where the request comes from, as two IP addresses. `sourceIps.peer` is the
+other end of the connection, and no header changes it. `sourceIps.client` is the address eezo
+takes as the client's, and it is always equal to the peer. Behind a proxy both are the address of
+the proxy, the same for every user, so don't use the client's for authorization: `currentUser`
+answers that question. A WebSocket upgrade has the two addresses of its own connection. A request
+you build by hand has `SourceIps.loopback`, and `SourceIps.direct(address)` gives it another
+address.
 
 ## The response
 

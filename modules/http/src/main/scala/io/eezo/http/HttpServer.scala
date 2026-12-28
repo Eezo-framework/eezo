@@ -1,5 +1,7 @@
 package io.eezo.http
 
+import java.net.InetSocketAddress
+import java.net.SocketAddress
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.Duration
@@ -528,9 +530,17 @@ private[eezo] object HttpServer {
       headers = headers,
       body = body,
       pathParams = pathParams,
-      secure = Request.isSecure(request.isSecure, headers)
+      secure = Request.isSecure(request.isSecure, headers),
+      sourceIps = sourceIpsOf(request.getConnectionMetaData.getRemoteSocketAddress)
     )
   }
+
+  private[http] def sourceIpsOf(farEnd: SocketAddress): SourceIps =
+    farEnd match {
+      case resolved: InetSocketAddress if !resolved.isUnresolved =>
+        SourceIps.direct(resolved.getAddress)
+      case _ => throw BadRequest("the connection has no peer IP address")
+    }
 
   /** Writes the response. The sole caller of `succeeded()` and `failed()` in eezo.
     *
