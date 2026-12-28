@@ -3,6 +3,8 @@ package io.eezo.auth
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{ConcurrentHashMap, CountDownLatch, FutureTask, Semaphore, TimeUnit}
 
+import scala.concurrent.Await
+import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters.*
 import scala.util.{Success, Try}
 
@@ -144,6 +146,16 @@ class PasswordVerifierSuite extends munit.FunSuite {
     }
     assertEquals(signIn(login, ann.email, "secret").map(_.status), Success(303))
     assertEquals(signIn(login, ann.email, "not it").map(_.status), Success(422))
+  }
+
+  test("the sign ins after failed checks pass six times in one JVM") {
+    (1 to 6).foreach { _ =>
+      val again = (new PasswordVerifierSuite)
+        .munitTests()
+        .filter(_.name.startsWith("sign ins still succeed and are still refused"))
+      assertEquals(again.size, 1)
+      again.foreach(test => Await.result(test.body(), 30.seconds))
+    }
   }
 
   test("one processor gives one thread, sixty four give eight, and between them one is left free") {

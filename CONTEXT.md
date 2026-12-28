@@ -330,6 +330,12 @@ The result of an attempt that finds no waiting place. It says nothing about the 
 who exceeded no limit, and it carries no time.
 _Avoid_: overloaded, limited, unavailable
 
+**Busy window**:
+The fixed time, as long as a Window, in which the login throttling warns only once that its queue is
+full. It starts at the busy result that writes the warning, and the first busy result after its end
+starts a new one. It belongs to the whole login throttling and to no key, and it counts nothing.
+_Avoid_: busy period, quiet time, cool down
+
 **CSRF token**:
 The value a form carries and an unsafe request must return, proving the submission came from a
 page this application served to this browser and not from a stranger's. One per session, minted

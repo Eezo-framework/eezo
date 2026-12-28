@@ -1,9 +1,8 @@
 package io.eezo.auth
 
-import java.net.InetAddress
 import java.time.Duration
 import java.util.Locale
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{
   ConcurrentLinkedQueue,
   CountDownLatch,
@@ -12,13 +11,13 @@ import java.util.concurrent.{
   FutureTask,
   TimeUnit
 }
-import java.util.logging.{Handler, Level, LogRecord, Logger}
+import java.util.logging.Level
 
 import scala.jdk.CollectionConverters.*
 
 import io.eezo.http.SourceIps
 
-class LoginThrottleSuite extends munit.FunSuite {
+class LoginThrottleSuite extends LoginThrottleFixtures {
 
   import LoginThrottle.{Limits, Result}
 
@@ -31,35 +30,10 @@ class LoginThrottleSuite extends munit.FunSuite {
     entries = 100
   )
 
-  private val logger     = Logger.getLogger("io.eezo.auth")
-  private val propagates = logger.getUseParentHandlers
-
-  override def beforeAll(): Unit = logger.setUseParentHandlers(false)
-
-  override def afterAll(): Unit = logger.setUseParentHandlers(propagates)
-
   private val office = from("192.0.2.1")
-
-  private def from(address: String): SourceIps = SourceIps.direct(InetAddress.getByName(address))
-
-  private final class Time(start: Long = 0) {
-    private val nanos                     = new AtomicLong(start)
-    def now(): Long                       = nanos.get
-    def advance(duration: Duration): Unit = { val _ = nanos.addAndGet(duration.toNanos) }
-  }
 
   private def throttle(limits: Limits = limits, time: Time = new Time): LoginThrottle =
     new LoginThrottle(limits, time.now)
-
-  private def onVirtualThread[A](body: => A): FutureTask[A] = {
-    val task = new FutureTask(() => body)
-    val _    = Thread.ofVirtual().start(task)
-    task
-  }
-
-  private def settled[A](task: FutureTask[A]): A = task.get(10, TimeUnit.SECONDS)
-
-  private def reached(latch: CountDownLatch): Unit = assert(latch.await(10, TimeUnit.SECONDS))
 
   private def admittedOf(attempts: Int, admitted: Int, limits: Limits)(
       email: Int => String
@@ -600,19 +574,6 @@ class LoginThrottleSuite extends munit.FunSuite {
     assertEquals(login.keys, keysOf("bob@x", from("192.0.2.2")))
   }
 
-  private def logged(body: => Unit): List[(Level, String)] = {
-    val captured = new ConcurrentLinkedQueue[LogRecord]
-    val handler  = new Handler {
-      override def publish(record: LogRecord): Unit = { val _ = captured.add(record) }
-      override def flush(): Unit                    = ()
-      override def close(): Unit                    = ()
-    }
-    logger.addHandler(handler)
-    try body
-    finally logger.removeHandler(handler)
-    captured.asScala.toList.map(record => (record.getLevel, record.getMessage))
-  }
-
   test("an instance writes one warning for all the entries it removes at the maximum") {
     val login = throttle(limits.copy(network = 100, entries = 4))
     val full  = logged(List("ann@x", "bob@x", "cid@x").foreach(fails(login, _, times = 1)))
@@ -635,6 +596,138 @@ class LoginThrottleSuite extends munit.FunSuite {
     fails(login, "ann@x", times = 1)
     time.advance(limits.window)
     assertEquals(logged(fails(login, "bob@x", times = 1)), Nil)
+  }
+
+  private def pairAtLimit(network: String): (Level, String) =
+    Level.WARNING ->
+      (s"the pair key of one email and the Client network $network is at its limit of 3 failed " +
+        "logins, so the login refuses that key until its window ends")
+
+  private def networkAtLimit(network: String): (Level, String) =
+    Level.WARNING ->
+      (s"the network key of the Client network $network is at its limit of 8 failed logins, so " +
+        "the login refuses that key until its window ends")
+
+  test("a pair key that gets to its limit writes one warning, and its refusals write none") {
+    val login = throttle()
+    assertEquals(logged(fails(login, "ann@example.com", times = 2)), Nil)
+    assertEquals(
+      logged(fails(login, "ann@example.com", times = 1)),
+      List(pairAtLimit("192.0.2.1"))
+    )
+    val refusals = logged {
+      (1 to 1000).foreach { _ =>
+        assertEquals(login.attempt(office, "ann@example.com")(false), Result.Limited(60))
+      }
+    }
+    assertEquals(refusals, Nil)
+  }
+
+  test("a network key that gets to its limit writes one warning, and its refusals write none") {
+    val login                   = throttle()
+    val ips                     = from("2001:db8:1:2:3:4:5:6")
+    def failsOnce(n: Int): Unit =
+      assertEquals(tried(login, s"student$n@example.com", matched = false, ips), Result.Rejected)
+    assertEquals(logged((1 to 7).foreach(failsOnce)), Nil)
+    assertEquals(logged(failsOnce(8)), List(networkAtLimit("2001:db8:1:2:0:0:0:0")))
+    val refusals = logged {
+      (1 to 1000).foreach { n =>
+        assertEquals(login.attempt(ips, s"invented$n@example.com")(false), Result.Limited(60))
+      }
+    }
+    assertEquals(refusals, Nil)
+  }
+
+  test("a failure that takes the two keys to their limits writes one warning for each") {
+    val login = throttle()
+    fails(login, "bob@example.com", times = 2)
+    fails(login, "cid@example.com", times = 2)
+    fails(login, "dan@example.com", times = 1)
+    fails(login, "ann@example.com", times = 2)
+    assertEquals(
+      logged(fails(login, "ann@example.com", times = 1)),
+      List(pairAtLimit("192.0.2.1"), networkAtLimit("192.0.2.1"))
+    )
+  }
+
+  test("a key at its limit in a new window writes a new warning") {
+    val time  = new Time
+    val login = throttle(time = time)
+    val lines = logged {
+      fails(login, "ann@example.com", times = 3)
+      time.advance(limits.window)
+      fails(login, "ann@example.com", times = 3)
+    }
+    assertEquals(lines, List.fill(2)(pairAtLimit("192.0.2.1")))
+  }
+
+  test("a late failure above the limit of a key writes no warning") {
+    val emails = List("ann@example.com", "bob@example.com", "cid@example.com")
+    List(limits -> emails.take(1), limits.copy(network = 3, pair = 2) -> emails.drop(1)).foreach {
+      case (limits, others) =>
+        val time  = new Time
+        val login = throttle(limits, time)
+        val late  = new Held(login, "ann@example.com", matched = false)
+        time.advance(limits.window)
+        val atLimit = logged {
+          List.fill(3)(others).flatten.take(3).foreach(fails(login, _, times = 1))
+        }
+        assert(clue(atLimit).nonEmpty)
+        assertEquals(logged(late.ends()), Nil)
+    }
+  }
+
+  test("a key that is full of logins in progress only writes no warning") {
+    val login = throttle(limits.copy(pair = 1))
+    val held  = new Held(login, "ann@example.com", matched = true)
+    val lines = logged {
+      assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+      held.ends()
+    }
+    assertEquals(lines, Nil)
+  }
+
+  private val queueFull: (Level, String) =
+    Level.WARNING ->
+      ("the queue of the login is full (logins in progress: 1, waiting places: 0), so the login " +
+        "is busy for an attempt that finds no waiting place")
+
+  private def isBusy(login: LoginThrottle): Unit =
+    assertEquals(correct(login, "ann@example.com"), Result.Busy)
+
+  test("the busy results of one window write one warning, and the next window writes another") {
+    List(0L, Long.MaxValue, Long.MaxValue - limits.window.toNanos).foreach { start =>
+      val time  = new Time(start)
+      val login = throttle(limits.copy(inProgress = 1, waiting = 0), time)
+      val held  = new Held(login, "bob@example.com", matched = true)
+      time.advance(Duration.ofSeconds(30))
+      assertEquals(logged(isBusy(login)), List(queueFull), clue(start))
+      assertEquals(logged(isBusy(login)), Nil, clue(start))
+      time.advance(limits.window.minusNanos(1))
+      assertEquals(logged((1 to 10).foreach(_ => isBusy(login))), Nil, clue(start))
+      time.advance(Duration.ofNanos(1))
+      assertEquals(logged((1 to 10).foreach(_ => isBusy(login))), List(queueFull), clue(start))
+      time.advance(limits.window.minusNanos(1))
+      assertEquals(logged(isBusy(login)), Nil, clue(start))
+      held.ends()
+    }
+  }
+
+  test("busy results at one time write one warning together") {
+    val login = throttle(limits.copy(inProgress = 1, waiting = 0))
+    val held  = new Held(login, "bob@example.com", matched = true)
+    val start = new CyclicBarrier(200)
+    val lines = logged {
+      List
+        .fill(200)(onVirtualThread {
+          val _ = start.await(10, TimeUnit.SECONDS)
+          login.attempt(office, "ann@example.com")(true)
+        })
+        .map(settled)
+        .foreach(assertEquals(_, Result.Busy))
+    }
+    assertEquals(lines, List(queueFull))
+    held.ends()
   }
 
   test("the instance of the process has the default numbers and the monotonic time of the JVM") {

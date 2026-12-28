@@ -1,11 +1,17 @@
 package io.eezo.auth
 
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.{Clock, Duration, Instant}
+import java.util.UUID
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+
+import scala.concurrent.Await
+import scala.concurrent.duration.DurationInt
 
 import io.eezo.core.Id
 import io.eezo.core.html.Attrs
@@ -686,7 +692,7 @@ class GuardSuite extends munit.FunSuite {
           .header("Content-Type", "application/x-www-form-urlencoded")
           .POST(
             HttpRequest.BodyPublishers.ofString(
-              s"email=ann%40example.com&password=wrong&${Csrf.Field}=$token"
+              s"email=ann%40example.com&${Csrf.Field}=$token"
             )
           )
       )
@@ -731,6 +737,16 @@ class GuardSuite extends munit.FunSuite {
     assertEquals(served.status, 200)
   }
 
+  test("the test of the refusal in the layout passes six times in one JVM") {
+    (1 to 6).foreach { _ =>
+      val again = (new GuardSuite)
+        .munitTests()
+        .filter(_.name.startsWith("the login page and its refusal come back"))
+      assertEquals(again.size, 1)
+      again.foreach(test => Await.result(test.body(), 30.seconds))
+    }
+  }
+
   test("an unknown email is refused the same way a wrong password is") {
     val g  = guard
     val t  = app(g.required[Any])
@@ -763,7 +779,7 @@ class GuardSuite extends munit.FunSuite {
 
     // Once down each branch before anything is measured, so neither reading pays for the JIT's
     // first look at bcrypt or for a hash the guard builds lazily on the first miss.
-    val _ = refusal("nobody@example.com")
+    val _ = refusal("absent@example.com")
     val _ = refusal(real.email)
 
     // The smallest of three readings on each side, minimum against minimum, so a pause during any
@@ -776,7 +792,7 @@ class GuardSuite extends munit.FunSuite {
     // the hash returns in a millisecond, so the extra readings only cost time when there is nothing
     // to catch.
     val known   = List.fill(3)(refusal(real.email)).min
-    val unknown = List.fill(3)(refusal("nobody@example.com")).min
+    val unknown = List.fill(3)(refusal("absent@example.com")).min
 
     // The only thing left that fails it is an unknown email that skips the hash, which answers in
     // a millisecond against the quarter second a known one costs and is the enumeration oracle
@@ -1310,6 +1326,11 @@ object GuardSuite {
   val cheap: Password =
     Password.stored("$2b$04$6oCIgC4QzztRP0Q1ZTYV2.rK6diTucKojirfE2pCcbTXpbuFq6hju")
 
+  def newClientNetwork(): SourceIps = {
+    val prefix = UUID.randomUUID().getMostSignificantBits
+    SourceIps.direct(InetAddress.getByAddress(ByteBuffer.allocate(16).putLong(prefix).array()))
+  }
+
   def browser(method: Method, path: String, form: (String, String)*): Request = {
     val body = form
       .map { case (k, v) =>
@@ -1324,7 +1345,8 @@ object GuardSuite {
         if (form.isEmpty) Map.empty
         else Map("Content-Type" -> Seq("application/x-www-form-urlencoded")),
       body = body.getBytes(StandardCharsets.UTF_8),
-      pathParams = Map.empty
+      pathParams = Map.empty,
+      sourceIps = newClientNetwork()
     )
   }
 
