@@ -159,7 +159,22 @@ without `tokens` that wraps an API route fails the boot, naming the route. The r
 
 - Set `EEZO_SECRET` where the application runs. Without it eezo signs sessions with a throwaway
   key per process, and every restart signs everyone out.
-- The login page answers every attempt at one bcrypt each, about a quarter of a second, right or
-  wrong. There's no rate limit in the application; put one on `POST /login` at your reverse
-  proxy or your platform.
+- The login is limited by default. After too many failed logins for one email from one Client
+  network, it answers 429 to that email from there until the window ends, also for the correct
+  password. After too many from one Client network in total, it does the same for each email from
+  there. The numbers and the variables that change them are in
+  [the reference](../reference/configuration.md#the-login-throttling), and
+  [guards and ownership](../explanation/guards-and-ownership.md#login-throttling) explains what the
+  limit does not stop. A limit on `POST /login` at your reverse proxy is a good addition against an
+  attacker with many Client networks.
+- Behind a proxy, set [`EEZO_CLIENT_IP_HEADER`](../reference/configuration.md#environment) to the
+  header in which your proxy writes the address of the client as one value, such as
+  `Fly-Client-IP`. Without it all your users are one Client network, and one person with wrong
+  passwords can close the login for everyone. eezo trusts this header fully. The application must
+  be reachable only from the proxy, and the proxy must replace a value that the client sent. If
+  not, each client chooses its own Client IP and passes the limit. Do not use `X-Forwarded-For`: it
+  is a list, and a client can write the start of it.
+- If your proxy cannot write such a header, `EEZO_LOGIN_THROTTLING=off` turns off the counts and
+  the 429. The price is a login with no limit on failed logins, so put a limit on `POST /login` at
+  the proxy before you use it. The bound on the logins that run at one time stays.
 - A sign in lasts `lifetime` from the moment it was made, however active the user is.
