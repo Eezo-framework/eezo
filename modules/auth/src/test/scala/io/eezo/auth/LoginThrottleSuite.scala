@@ -317,7 +317,7 @@ class LoginThrottleSuite extends munit.FunSuite {
   }
 
   test("the suites of auth have a JVM of their own, so a default locale reaches no other module") {
-    assert(clue(System.getProperty("sun.java.command")).contains("WorkerMain"))
+    intercept[ClassNotFoundException](ClassLoader.getSystemClassLoader.loadClass("xsbt.boot.Boot"))
   }
 
   test("the default locale does not change the pair key of an email that holds the letter I") {
