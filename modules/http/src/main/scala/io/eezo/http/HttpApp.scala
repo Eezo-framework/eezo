@@ -1,6 +1,6 @@
 package io.eezo.http
 
-import io.eezo.config.ConfigApp
+import io.eezo.config.{BootCheck, ConfigApp}
 import io.eezo.core.Dispatch.Usage
 import io.eezo.http.cli.{Commands, Render, RenderJson}
 
@@ -26,10 +26,12 @@ import io.eezo.http.cli.{Commands, Render, RenderJson}
   *
   * Both start only after `ConfigApp` has read the application's Config, when the build names one:
   * the read wraps the `dev` arm here and not [[devServer]], so the umbrella's override, with its
-  * `Database` and its drift check, runs after the read too and never for a refused one. The `dev`
-  * arm alone prints that read's report as the `config` marker, on a good read and on a refusal,
-  * since a refused child prints nothing else the dev console could open its pane on; `run` never
-  * does, so a deployment prints no variable name.
+  * `Database` and its drift check, runs after the read too and never for a refused one. When
+  * `eezo-auth` is on the classpath, a wrong `EEZO_LOGIN_*` variable is refused in the same place
+  * and in the same way, and a good start prints the numbers of the login throttling, or logs one
+  * warning in place of them when `EEZO_LOGIN_THROTTLING` is `off`. The `dev` arm alone prints the
+  * report of the Config read as the `config` marker, on a good read and on a refusal; `run` never
+  * does, so a deployment never prints that report.
   */
 trait HttpApp extends ConfigApp {
 
@@ -100,6 +102,8 @@ trait HttpApp extends ConfigApp {
     * No `override` here, deliberately: see `Dispatch.program`.
     */
   protected def program(): Unit = boot()
+
+  override private[eezo] def bootCheck: BootCheck = BootCheck.ofLogin
 
   override protected def commands: PartialFunction[List[String], Int] = ({
     case "dev" :: flags =>

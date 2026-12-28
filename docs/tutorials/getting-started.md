@@ -165,6 +165,7 @@ A spinner runs while sbt loads and compiles, a minute the first time. Then eezo 
 it serves:
 
 ```
+[eezo] login throttling: 5 per pair, 25 per network, window 60s, 7 in progress, 112 waiting, 100000 entries
 4 routes:
   GET /
   GET /assets/*file
@@ -173,8 +174,9 @@ it serves:
 serving on http://localhost:8080
 ```
 
-All but the first are the framework's: your assets, then the live layer's socket and client
-script.
+The `[eezo]` line gives the limits of a login, for when you add one; the two numbers after the window
+depend on your processors. All the routes but the first are the framework's: your assets, then the
+live layer's socket and client script.
 `/eezo/health` is there too, without showing in the list; it answers `ok`, and a deploy's health
 check polls it later.
 

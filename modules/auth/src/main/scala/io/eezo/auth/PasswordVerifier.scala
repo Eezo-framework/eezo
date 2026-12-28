@@ -24,8 +24,8 @@ private[auth] final class PasswordVerifier(
 
 private[auth] object PasswordVerifier {
 
-  val process: PasswordVerifier =
-    new PasswordVerifier(threadsFor(Runtime.getRuntime.availableProcessors()), Password.matches)
+  lazy val process: PasswordVerifier =
+    new PasswordVerifier(LoginVariables.process.limits.inProgress, Password.matches)
 
   def threadsFor(cores: Int): Int = math.max(1, math.min(cores - 1, 8))
 }

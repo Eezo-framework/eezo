@@ -166,11 +166,8 @@ class PasswordVerifierSuite extends munit.FunSuite {
     )
   }
 
-  test("the verifier of the process has the threads this machine's processors give") {
-    assertEquals(
-      PasswordVerifier.process.threads,
-      PasswordVerifier.threadsFor(Runtime.getRuntime.availableProcessors())
-    )
+  test("the verifier of the process has one thread for each login in progress") {
+    assertEquals(PasswordVerifier.process.threads, LoginThrottle.process.limits.inProgress)
   }
 
   test("six checks at one time share the two platform threads of a verifier") {

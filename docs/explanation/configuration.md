@@ -5,9 +5,9 @@ only when every value it needs is there. This page tells why it works that way. 
 [the configuration reference](../reference/configuration.md#application-conf), and the steps are in
 [configure the application](../how-to/configure-the-application.md).
 
-The framework's own variables, `EEZO_SECRET` and the database ones, are not part of this. They
-come from the environment as the [reference](../reference/configuration.md#environment) lists
-them, and the file does not hold them.
+The framework's own variables, `EEZO_SECRET`, the database ones and the login ones, are not part of
+this. They come from the environment as the
+[reference](../reference/configuration.md#environment) lists them, and the file does not hold them.
 
 ## One file, committed with the code
 
@@ -90,6 +90,11 @@ Boot names every offender at once. A deployment that is fixed one value for each
 fixed slowly. Each line names a path and the variables that the file names for it, and never the
 text that boot found, because that text can be a secret. There is no stack trace, no pool opens
 and no port is bound, so an application that cannot start does not look half started.
+
+One group of the framework's own variables stops the boot in the same way: the
+[`EEZO_LOGIN_*`](../reference/configuration.md#the-login-throttling) ones, when `eezo-auth` is on the
+classpath. Their lines come in the same refusal, and each one names the variable and the text that
+boot found, because no such value is a secret.
 
 The other commands do not read the values. `routes`, `config`, `help` and the `db` commands work
 while a variable is unset.

@@ -11,4 +11,8 @@ class LoginThrottleVisibilitySuite extends munit.FunSuite {
     refused(compileErrors("io.eezo.auth.LoginThrottle.Result.Busy"))
     refused(compileErrors("io.eezo.auth.LoginThrottle.Limits.defaults(1)"))
   }
+
+  test("an application cannot name the variables of the login throttling") {
+    refused(compileErrors("io.eezo.auth.LoginVariables.process"))
+  }
 }

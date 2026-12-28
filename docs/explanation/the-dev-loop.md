@@ -65,11 +65,13 @@ is the build: a spinner while a compile runs, labelled with the file that trigge
 - **4 config**: the variables `application.conf` names, one row each, with the path it feeds,
   whether it is required, defaulted or optional, whether it is redacted, and whether it is set.
   A row never shows a value. The pane comes with an application whose build names a Config class
-  with `eezoConfigClass`, and it opens by itself when boot refuses: the rows boot refused are
-  red, and a refusal that only the file can fix, a variable under `EEZO_`, a Redacted stated as
-  a literal, a file that is missing or does not parse, a value no variable feeds, shows in red
-  with boot's own line for it. The tab shows the number of offenders, or a green tick when there
-  are none. `e` asks for each value a variable can fix, one path at a time: it names the path,
+  with `eezoConfigClass`, and it opens by itself when boot refuses `application.conf`: the rows
+  boot refused are red, and a refusal that only the file can fix, a variable under `EEZO_`, a
+  Redacted stated as a literal, a file that is missing or does not parse, a value no variable
+  feeds, shows in red with boot's own line for it. A wrong `EEZO_LOGIN_*` variable also stops the
+  boot, but it is not part of `application.conf`, so it does not open the pane and its line is in
+  the log only. The tab shows the number of offenders, or a green tick when there are none. `e`
+  asks for each value a variable can fix, one path at a time: it names the path,
   the variable to set, the other one when the file names two, and how many more follow, and it
   masks what you type for a Redacted. A malformed value is asked of the variables that fed it,
   which boot's report names: of two fed in turn, `port = ${?SHOP_PORT}` and then
@@ -121,7 +123,7 @@ them with `EEZO_DEV_MARKERS`, `eezo dev: routes <json>` and `eezo dev: drift <js
 values `eezo routes --json` and `eezo db status --json` print, and `eezo dev: config <json>`,
 the variables `eezo config` lists with whether each is set and every offender of the read, on
 one line each. The config line comes from `dev` alone, also when boot refuses, and never from
-`run`, so a deployment prints no variable name. `sbt eezoDev` from the
+`run`, so a deployment never prints that list. `sbt eezoDev` from the
 sbt shell is the same console; `sbt "run dev"` by hand is the application alone, without them.
 
 ## What the browser does

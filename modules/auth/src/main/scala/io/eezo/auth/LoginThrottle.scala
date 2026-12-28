@@ -9,31 +9,39 @@ import scala.collection.mutable
 
 import io.eezo.http.SourceIps
 
-private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val now: () => Long) {
+private[auth] final class LoginThrottle(
+    val limits: LoginThrottle.Limits,
+    val now: () => Long,
+    counting: Boolean = true
+) {
 
   import LoginThrottle.{Admission, Entry, Keys, Result}
 
   private val lock    = new ReentrantLock()
   private val entries = mutable.LinkedHashMap.empty[String, Entry]
   private val window  = limits.window.toNanos
-  private val places  = new Semaphore(limits.inProgress + limits.waiting)
+  private val places  = new Semaphore(limits.places)
   private val turns   = new Semaphore(limits.inProgress, true)
   private var warned  = false
   private var busyAt  = Option.empty[Long]
 
-  def attempt(ips: SourceIps, email: String)(matches: => Boolean): Result = {
-    val keys = Keys.of(ips, email)
-    limitedByFailures(keys).getOrElse(queued(keys, matches))
-  }
+  def attempt(ips: SourceIps, email: String)(matches: => Boolean): Result =
+    if (counting) counted(Keys.of(ips, email), matches)
+    else queued(resultOf(matches))
 
   def keys: List[String] = locked(entries.keysIterator.toList)
+
+  private def counted(keys: Keys, matches: => Boolean): Result =
+    limitedByFailures(keys).getOrElse(
+      queued(admit(keys).fold(identity, checked(keys, _, matches)))
+    )
 
   private def limitedByFailures(keys: Keys): Option[Result] =
     atOnce(limited(keys, _, _.failures))
 
-  private def queued(keys: Keys, matches: => Boolean): Result =
+  private def queued(result: => Result): Result =
     if (places.tryAcquire())
-      try inTurn(keys, matches)
+      try inTurn(result)
       finally places.release()
     else busy()
 
@@ -48,16 +56,19 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
     opens
   }
 
-  private def inTurn(keys: Keys, matches: => Boolean): Result = {
+  private def inTurn(result: => Result): Result = {
     turns.acquire()
-    try admit(keys).fold(identity, checked(keys, _, matches))
+    try result
     finally turns.release()
   }
 
   private def checked(keys: Keys, admission: Admission, matched: Boolean): Result = {
     settle(keys, admission, matched)
-    if (matched) Result.Matched else Result.Rejected
+    resultOf(matched)
   }
+
+  private def resultOf(matched: Boolean): Result =
+    if (matched) Result.Matched else Result.Rejected
 
   private def admit(keys: Keys): Either[Result, Admission] = atOnce { at =>
     limited(keys, at, entry => entry.failures + entry.inProgress).toLeft {
@@ -142,8 +153,10 @@ private[auth] object LoginThrottle {
 
   private val log = System.getLogger("io.eezo.auth")
 
-  val process: LoginThrottle =
-    new LoginThrottle(Limits.defaults(PasswordVerifier.process.threads), () => System.nanoTime())
+  lazy val process: LoginThrottle = of(LoginVariables.process)
+
+  def of(variables: LoginVariables): LoginThrottle =
+    new LoginThrottle(variables.limits, () => System.nanoTime(), variables.counting)
 
   final case class Limits(
       pair: Int,
@@ -152,7 +165,9 @@ private[auth] object LoginThrottle {
       inProgress: Int,
       waiting: Int,
       entries: Int
-  )
+  ) {
+    def places: Int = Limits.atMostMaximum(inProgress.toLong + waiting)
+  }
 
   object Limits {
     def defaults(inProgress: Int): Limits = Limits(
@@ -160,9 +175,11 @@ private[auth] object LoginThrottle {
       network = 25,
       window = Duration.ofSeconds(60),
       inProgress = inProgress,
-      waiting = 16 * inProgress,
+      waiting = atMostMaximum(16L * inProgress),
       entries = 100_000
     )
+
+    def atMostMaximum(number: Long): Int = math.min(number, Int.MaxValue).toInt
   }
 
   enum Result {
@@ -188,7 +205,7 @@ private[auth] object LoginThrottle {
     s"the queue of the login is full (logins in progress: ${limits.inProgress}, waiting places: " +
       s"${limits.waiting}), so the login is busy for an attempt that finds no waiting place"
 
-  private def warn(message: String): Unit = log.log(System.Logger.Level.WARNING, message)
+  def warn(message: String): Unit = log.log(System.Logger.Level.WARNING, message)
 
   private final class Entry(val openedAt: Long) {
     var failures: Int   = 0

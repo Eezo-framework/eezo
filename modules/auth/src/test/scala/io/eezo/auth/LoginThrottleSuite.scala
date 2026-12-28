@@ -687,10 +687,12 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     assertEquals(lines, Nil)
   }
 
-  private val queueFull: (Level, String) =
+  private def queueFullWith(inProgress: Int, waiting: Int): (Level, String) =
     Level.WARNING ->
-      ("the queue of the login is full (logins in progress: 1, waiting places: 0), so the login " +
-        "is busy for an attempt that finds no waiting place")
+      (s"the queue of the login is full (logins in progress: $inProgress, waiting places: " +
+        s"$waiting), so the login is busy for an attempt that finds no waiting place")
+
+  private val queueFull: (Level, String) = queueFullWith(inProgress = 1, waiting = 0)
 
   private def isBusy(login: LoginThrottle): Unit =
     assertEquals(correct(login, "ann@example.com"), Result.Busy)
@@ -740,19 +742,83 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     held.ends()
   }
 
-  test("the instance of the process has the default numbers and the monotonic time of the JVM") {
-    val threads = math.max(1, math.min(Runtime.getRuntime.availableProcessors() - 1, 8))
-    assertEquals(
-      LoginThrottle.process.limits,
-      Limits(
-        pair = 5,
-        network = 25,
-        window = Duration.ofSeconds(60),
-        inProgress = threads,
-        waiting = 16 * threads,
-        entries = 100_000
-      )
-    )
+  private def uncounted(limits: Limits): LoginThrottle =
+    new LoginThrottle(limits, (new Time).now, counting = false)
+
+  test("with the counters off no failure is counted, so no attempt is limited and no key is held") {
+    val login = uncounted(limits.copy(pair = 1, network = 1, entries = 1))
+    val lines = logged {
+      (1 to 30).foreach { _ =>
+        assertEquals(login.attempt(office, "ann@example.com")(false), Result.Rejected)
+      }
+      assertEquals(login.attempt(office, "ann@example.com")(true), Result.Matched)
+    }
+    assertEquals(login.keys, Nil)
+    assertEquals(lines, Nil)
+  }
+
+  test(
+    "with the counters off only C logins are in progress, and one more than the places is busy"
+  ) {
+    val login   = uncounted(limits.copy(inProgress = 2, waiting = 3))
+    val busy    = new CountDownLatch(40 - 5)
+    val release = new CountDownLatch(1)
+    val running = new AtomicInteger
+    val most    = new AtomicInteger
+    val lines   = logged {
+      val results = List.tabulate(40) { n =>
+        onVirtualThread {
+          val result = login.attempt(office, s"student$n@example.com") {
+            val _ = most.accumulateAndGet(running.incrementAndGet(), math.max)
+            release.await()
+            running.decrementAndGet() >= 0
+          }
+          if (result == Result.Busy) busy.countDown()
+          result
+        }
+      }
+      reached(busy)
+      assertEquals(correct(login, "late@example.com"), Result.Busy)
+      release.countDown()
+      val counts = results.map(settled).groupMapReduce(identity)(_ => 1)(_ + _)
+      assertEquals(counts, Map[Result, Int](Result.Matched -> 5, Result.Busy -> 35))
+    }
+    assertEquals(most.get, 2)
+    assertEquals(lines, List(queueFullWith(inProgress = 2, waiting = 3)))
+    assertEquals(correct(login, "late@example.com"), Result.Matched)
+  }
+
+  test("with the counters off an exception of the password check gives back place and turn") {
+    val login = uncounted(limits.copy(inProgress = 1, waiting = 1))
+    (1 to 3).foreach { _ =>
+      val _ = intercept[IllegalStateException] {
+        login.attempt(office, "ann@example.com")(throw new IllegalStateException("broken"))
+      }
+    }
+    assertEquals(login.attempt(office, "ann@example.com")(true), Result.Matched)
+  }
+
+  test("the places of the largest numbers do not overflow, so a login still gets one") {
+    val largest = limits.copy(inProgress = Int.MaxValue, waiting = Int.MaxValue)
+    assertEquals(largest.places, Int.MaxValue)
+    assertEquals(limits.copy(inProgress = 2, waiting = 3).places, 5)
+    assertEquals(correct(throttle(largest), "ann@example.com"), Result.Matched)
+  }
+
+  test("an instance made from the variables has their numbers, their switch and the JVM's time") {
+    val variables = LoginVariables(counting = false, limits.copy(pair = 1, network = 3))
+    val off       = LoginThrottle.of(variables)
+    val on        = LoginThrottle.of(variables.copy(counting = true))
+    assertEquals(off.limits, variables.limits)
+    val second = List(off, on).map { login =>
+      assertEquals(login.attempt(office, "ann@example.com")(false), Result.Rejected)
+      login.attempt(office, "ann@example.com")(true)
+    }
+    assertEquals(second, List(Result.Matched, Result.Limited(60)))
+  }
+
+  test("the instance of the process has the numbers in use and the monotonic time of the JVM") {
+    assertEquals(LoginThrottle.process.limits, LoginVariables.process.limits)
     val before = System.nanoTime()
     val read   = LoginThrottle.process.now()
     val after  = System.nanoTime()

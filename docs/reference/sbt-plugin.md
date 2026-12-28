@@ -64,8 +64,9 @@ drift and its Config's read as one JSON line each (`eezo dev: routes`, `eezo dev
 `eezo dev: config`), which the console reads. The config line is printed under `dev` only, on a
 good read and on a refusal, when the build names a Config class: `variables`, one object per
 variable `application.conf` names with `variable`, `path`, `redacted`, `need` and `set` (a
-boolean, never the value), and `offenders`, one object per reason boot refused, with `kind`
-(`missing`, `malformed`, `reserved`, `literal`, `absent` or `unparsable`), `path`, the
+boolean, never the value), and `offenders`, one object per reason boot refused
+`application.conf`, with `kind` (`missing`, `malformed`, `reserved`, `literal`, `absent` or
+`unparsable`), `path`, the
 `variables` the file names for the path, among them the ones `feeding` the value boot read
 (of two fed in turn only the later one set, of a concatenation every set part; none for a
 missing value), `reason` for a malformed value, `variable` for a reserved one, and boot's own
