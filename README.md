@@ -342,7 +342,7 @@ the private fork of the advisory. A security release has this order:
    other pull request between the two.
 3. When the artifact is on Maven Central, publish the advisory with the fixed version.
 4. Add a "Security" section to the release notes, with a link to the advisory and credit to the
-   reporter.
+   reporter, unless the reporter asked to stay anonymous.
 
 Request a CVE from the advisory when the defect lets an attacker cross a security boundary. Nobody
 gets advance notice.
