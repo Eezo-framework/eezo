@@ -127,6 +127,13 @@ browser and is let through, because origin checking exists against a browser len
 cookies to a socket another site opened, and a client that isn't a browser carries nobody's
 cookie.
 
+The scheme half of that origin comes from `secure`, and `secure` trusts `X-Forwarded-Proto`,
+a header that a client can write. That is safe for the same reason that a missing `Origin` is
+safe: a browser can't add headers to a WebSocket upgrade, and a client that can isn't a
+browser and carries no victim's cookie. The host half comes from `Host` and from nothing
+else. `X-Forwarded-Host` is not read, because a proxy that rewrites `Host` is better fixed at
+the proxy than trusted here.
+
 A proxy that rewrites `Host`, or terminates TLS without sending `X-Forwarded-Proto`, makes the
 server compute an origin the browser never used, and every page is refused with 4403 and a
 warning showing both origins. Fix the proxy first. When the page really is served from another

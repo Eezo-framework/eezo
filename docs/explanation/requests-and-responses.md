@@ -95,7 +95,9 @@ and nothing else. A client that forges it only puts `Secure` on its own cookies,
 it off anyone else's, since a TLS connection counts whatever the header says. The answer also
 picks the scheme of the origin the live socket compares against, and the same reasoning
 holds: a browser can't add headers to a WebSocket upgrade, and a client that can isn't a
-browser and carries no victim's cookie.
+browser and carries no victim's cookie. A forger changes the scheme for its own socket only.
+When a chain of proxies writes a list of schemes, eezo reads the first one, because that is
+the scheme the browser used.
 
 **`currentUser`** is who the guard says is behind the request, as the key the session spells.
 It's written by the guard's wrapper on a guarded page, and by the route table's `identify` on

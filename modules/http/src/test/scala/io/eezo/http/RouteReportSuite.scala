@@ -1,6 +1,15 @@
 package io.eezo.http
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.logging.Handler as LogHandler
+import java.util.logging.Level
+import java.util.logging.LogRecord
+import java.util.logging.Logger
+
+import scala.jdk.CollectionConverters.*
+
 import io.eezo.core.html.Tags.p
+import io.eezo.core.support.Captured.captured
 
 import munit.FunSuite
 
@@ -77,6 +86,41 @@ class RouteReportSuite extends FunSuite {
         "GET /gadgets/new"
       )
     )
+  }
+
+  test("a production boot logs every warning of the table at WARNING and prints no listing") {
+    val table = RouteTable(
+      Seq(
+        http(Method.GET, "/widgets/new", Provenance.Derived),
+        http(Method.GET, "/posts/:id"),
+        http(Method.GET, "/posts/latest"),
+        http(Method.GET, "/posts"),
+        http(Method.GET, "/posts", Provenance.Derived)
+      )
+    )
+    val expected = RouteReport.warnings(table)
+    val records  = new ConcurrentLinkedQueue[LogRecord]()
+    val handler  = new LogHandler {
+      override def publish(record: LogRecord): Unit =
+        if (expected.contains(record.getMessage)) { val _ = records.add(record) }
+      override def flush(): Unit = ()
+      override def close(): Unit = ()
+    }
+    val logger = Logger.getLogger("io.eezo.http")
+    logger.addHandler(handler)
+    val (_, out, _) =
+      try
+        captured {
+          HttpServer.start(port = 0, routes = table, config = HttpConfig()).stop()
+          0
+        }
+      finally logger.removeHandler(handler)
+    assertEquals(expected.size, 3)
+    assertEquals(
+      records.asScala.toList.map(record => (record.getLevel, record.getMessage)),
+      expected.map(warning => (Level.WARNING, warning)).toList
+    )
+    assert(!out.contains("routes:"), out)
   }
 
   test("an empty table lists as a sentence, because a typo'd derives mounts nothing in silence") {
