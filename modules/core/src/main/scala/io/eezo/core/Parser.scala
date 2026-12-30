@@ -79,6 +79,12 @@ object Parser {
   /** Reads the texts a UUID reads, and no others. */
   given [T]: Parser[Id[T]] = text => summon[Parser[UUID]].read(text).map(Id.apply)
 
+  /** Reads a positive version number, matching `Version.initial`. */
+  given Parser[Version] = text =>
+    summon[Parser[Long]].read(text).flatMap { n =>
+      if (n >= 1L) Right(Version(n)) else Left("is not a valid version")
+    }
+
   /** Blank text and no text are both `None`, so an optional value is never reported as required.
     *
     * Named, so that you can hand it its inner Parser explicitly.

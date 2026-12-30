@@ -73,14 +73,19 @@ class SerdeSuite extends munit.FunSuite {
     assertEquals(handed, Map("id" -> Id[Any](key.value)))
   }
 
-  test("a failure is one reason, in one of two kinds") {
+  test("a failure is one reason, in one of three kinds") {
     val failures: Seq[Serde.Failure] =
-      Seq(Serde.Failure.Malformed("a at $"), Serde.Failure.Unfit("b at $['c']"))
+      Seq(
+        Serde.Failure.Malformed("a at $"),
+        Serde.Failure.Unfit("b at $['c']"),
+        Serde.Failure.Mismatched("c")
+      )
     val reasons = failures.map {
-      case Serde.Failure.Malformed(reason) => s"malformed: $reason"
-      case Serde.Failure.Unfit(reason)     => s"unfit: $reason"
+      case Serde.Failure.Malformed(reason)  => s"malformed: $reason"
+      case Serde.Failure.Unfit(reason)      => s"unfit: $reason"
+      case Serde.Failure.Mismatched(reason) => s"mismatched: $reason"
     }
-    assertEquals(reasons, Seq("malformed: a at $", "unfit: b at $['c']"))
+    assertEquals(reasons, Seq("malformed: a at $", "unfit: b at $['c']", "mismatched: c"))
   }
 
   test("a model with no instance and no adapter names the module and the import to add") {

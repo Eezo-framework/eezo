@@ -4,6 +4,7 @@ import scala.annotation.implicitNotFound
 import scala.compiletime.{constValue, constValueTuple, summonAll}
 import scala.deriving.Mirror
 
+import io.eezo.core.Version
 import io.eezo.core.html.{Attrs, Html, Url}
 import io.eezo.core.html.Tags.*
 
@@ -57,7 +58,7 @@ object FormErrors {
 )
 trait Form[A] {
 
-  /** Declaration order, with the key absent. */
+  /** Declaration order, with the key and version absent. */
   def fields: Seq[FormField]
 
   /** One record's fields paired with their values, as a `show` page renders them.
@@ -66,12 +67,12 @@ trait Form[A] {
     * inputs use unless the Field gives the pages a text of its own, so a show page and the edit
     * form for the same record cannot disagree about one field's text. The alternative, reading
     * `productElement(i).toString`, prints `Some(3)` for an `Option` field and disagrees on the
-    * spot. The key is absent, exactly as it is from [[fields]].
+    * spot. The key and version are absent, exactly as they are from [[fields]].
     */
   def show(value: A): Seq[(FormField, String)]
 
   /** The whole `<form>`, including its submit button, the CSRF token and, when the verb needs one,
-    * `_method`.
+    * `_method`. A version in `value` or `raw` is rendered as a hidden input.
     *
     * `token` is the request's, `request.csrf` inside a handler and `Csrf.Token.gen()` in a test
     * that renders outside one. It sits after `value` and before the defaulted parameters because it
@@ -79,7 +80,8 @@ trait Form[A] {
     *
     * `raw` is submitted text, winning field by field over `value`. A rejected submission has no `A`
     * to render from, which is why it was rejected, so without `raw` the user gets an empty form
-    * back with error messages beside it and their typing gone.
+    * back with error messages beside it and their typing gone. `banner` is an optional message
+    * rendered above the fields.
     *
     * `action` is a union rather than two overloads because only one alternative of an overloaded
     * method may carry default arguments, and `errors` and `raw` have them. A `String` is a finished
@@ -91,17 +93,18 @@ trait Form[A] {
       value: Option[A],
       token: Csrf.Token,
       errors: FormErrors = FormErrors.empty,
-      raw: Map[String, Seq[String]] = Map.empty
+      raw: Map[String, Seq[String]] = Map.empty,
+      banner: Option[String] = None
   ): Html
 
   /** Reads a submission.
     *
     * `key` is the caller's, and is required exactly when the model has a key field. Extra keys in
     * `data` are ignored, which is what lets `_method` and `_csrf` travel in the same body without
-    * either being declared here.
+    * either being declared here. A missing version becomes [[Version.initial]].
     *
     * @throws BadRequest
-    *   if the key is present but will not decode.
+    *   if the key or version is present but will not decode.
     * @throws IllegalArgumentException
     *   if the model has a key and the caller supplied none. That is a bug in the caller rather than
     *   bad input, so it is not a `FormErrors`.
@@ -160,13 +163,16 @@ object Form {
     * site, which `research/derivation-design.md` §6.3 rules out for exactly this reason. The
     * anonymous class lives in `make`, which is compiled once.
     */
-  inline def derived[A](using m: Mirror.ProductOf[A]): Form[A] =
+  inline def derived[A](using m: Mirror.ProductOf[A]): Form[A] = {
+    val vIdx = Model.versionIndex[A]
     make[A](
       constValue[m.MirroredLabel],
       constValueTuple[m.MirroredElemLabels].toList.map(_.asInstanceOf[String]),
       summonAll[Tuple.Map[m.MirroredElemTypes, Field]].toList.asInstanceOf[List[Field[Any]]],
-      values => m.fromProduct(Tuple.fromArray(values))
+      values => m.fromProduct(Tuple.fromArray(values)),
+      versionIndex = Option.when(vIdx >= 0)(vIdx)
     )
+  }
 
   /** The key is the field literally named `id`, matching what `db`'s `TableMacro` enforces. Located
     * by name and not by type, and optional: `Login(email, password)` has none, forms, and parses.
@@ -192,20 +198,21 @@ object Form {
       labels: List[String],
       instances: List[Field[Any]],
       build: Array[Any] => A,
-      hidden: Set[String] = Set.empty
+      hidden: Set[String] = Set.empty,
+      versionIndex: Option[Int]
   ): Form[A] = {
     val keyIndex = labels.indexOf(KeyName)
 
     val visible: Seq[(FormField, Int)] =
       labels.zip(instances).zipWithIndex.collect {
-        case ((name, field), i) if i != keyIndex && !hidden(name) =>
+        case ((name, field), i) if i != keyIndex && !versionIndex.contains(i) && !hidden(name) =>
           FormField(name, humanise(name), field.inputType) -> i
       }
 
     new Form[A] {
 
       def without(name: String): Form[A] =
-        make(modelName, labels, instances, build, hidden + name)
+        make(modelName, labels, instances, build, hidden + name, versionIndex)
 
       val fields: Seq[FormField] = visible.map(_._1)
 
@@ -231,9 +238,18 @@ object Form {
           value: Option[A],
           token: Csrf.Token,
           errors: FormErrors,
-          raw: Map[String, Seq[String]]
+          raw: Map[String, Seq[String]],
+          banner: Option[String]
       ): Html = {
-        val reserved = Form.reserved(method, token)
+        val reserved     = Form.reserved(method, token)
+        val versionInput = versionIndex.toSeq.flatMap { vIdx =>
+          val vName = labels(vIdx)
+          raw
+            .get(vName)
+            .flatMap(_.headOption)
+            .orElse(value.map(text(_, vIdx)))
+            .map(v => input(Attrs.tpe := "hidden", Attrs.name := vName, Attrs.value := v))
+        }
 
         val rows = visible.map { case (f, i) =>
           val current  = raw.get(f.name).flatMap(_.headOption).orElse(value.map(text(_, i)))
@@ -269,6 +285,8 @@ object Form {
           Attrs.action := Response.asUrl(action),
           Attrs.method := (if (method == Method.GET) "get" else "post"),
           reserved,
+          versionInput,
+          banner.map(m => p(Attrs.cls := "error", m)).toSeq,
           rows,
           button(Attrs.tpe := "submit", "Save")
         )
@@ -289,6 +307,16 @@ object Form {
             field.read(raw) match {
               case Right(v)  => values(i) = v
               case Left(why) => throw BadRequest(s"$name $why")
+            }
+          } else if (versionIndex.contains(i)) {
+            data.get(name).flatMap(_.headOption) match {
+              case Some(text) =>
+                field.read(text) match {
+                  case Right(v)  => values(i) = v
+                  case Left(why) => throw BadRequest(s"$name $why")
+                }
+              case None =>
+                values(i) = Version.initial
             }
           } else
             data.get(name).flatMap(_.headOption) match {

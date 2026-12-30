@@ -17,6 +17,10 @@ table, the form, the seven pages and the five JSON routes. Its one guard declara
 reading is open to anybody and every write needs a user: a browser by its session, a program by its
 API token.
 
+The `Product` model also has `version: Version = Version.initial`. Its form carries the version
+in a hidden input. If another edit wins, the page returns 409 with the submitted values and the
+latest version; saving again overwrites that latest row only if it has not changed again.
+
 The shop keeps its tables in a Postgres schema named `shop`, so it shares the dev database with the
 other examples.
 
@@ -114,7 +118,7 @@ The button posts a form carrying the CSRF token, like every form the shop serves
 cannot make a signed in admin's browser issue one. Reloading the reply page posts again, which issues
 a fresh token and revokes the one just shown.
 
-Reading needs no token. The list is every product, each as its `id`, `name` and `price`, the
+Reading needs no token. The list is every product, each as its `id`, `name`, `price` and `version`, the
 fields of the model:
 
 ```bash
@@ -125,7 +129,7 @@ curl -i localhost:8080/api/products
 HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 
-[{"id":"2142e6f5-9771-4959-843e-23e66e78eafd","name":"Mug","price":9}]
+[{"id":"2142e6f5-9771-4959-843e-23e66e78eafd","name":"Mug","price":9,"version":1}]
 ```
 
 Writing without a token is refused. The 401 carries `WWW-Authenticate: Bearer`, which tells the
@@ -160,9 +164,10 @@ curl -i -X POST localhost:8080/api/products \
 ```text
 HTTP/1.1 201 Created
 Location: /api/products/9466b6d1-145f-42d0-9504-51ef2b66aef0
+ETag: "1"
 Content-Type: application/json; charset=utf-8
 
-{"id":"9466b6d1-145f-42d0-9504-51ef2b66aef0","name":"Cap","price":15}
+{"id":"9466b6d1-145f-42d0-9504-51ef2b66aef0","name":"Cap","price":15,"version":1}
 ```
 
 The admin pages read the same rows, so the cap is now in the admin list, which anybody may read.
@@ -185,3 +190,15 @@ curl localhost:8080/products
 The other three routes work the same way: `GET /api/products/<id>` reads one product with no token,
 and `PUT` and `DELETE` at the same address replace and remove it with one. Orders are not exposed:
 there is no `/api/orders`.
+
+A `GET` of one product returns its version in both the body and the `ETag` header. A program can
+send that tag with an update:
+
+```bash
+curl -i -X PUT localhost:8080/api/products/9466b6d1-145f-42d0-9504-51ef2b66aef0 \
+  -H "Authorization: Bearer $TOKEN" -H 'If-Match: "1"' \
+  -d '{"name":"Cap","price":16}'
+```
+
+The successful response carries version 2 and `ETag: "2"`. Reusing `"1"` returns 409 rather than
+overwriting the new edit. The JSON body may carry the version instead of `If-Match`.

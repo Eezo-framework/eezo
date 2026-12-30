@@ -3,7 +3,7 @@ package io.eezo.db
 /** The runtime description of one column, produced by the `Table` macro.
   *
   * This type deliberately renders no DDL. Every `create table`, `alter table`, and `create index`
-  * in the framework comes out of `schema.Ddl`, driven by a `Change` — the fresh-database path
+  * in the framework comes out of `schema.Ddl`, driven by a `Change`, the fresh database path
   * included, via `Differ.diff(SchemaSnap(Nil), _)`. One renderer means the migration path and the
   * reset path cannot drift apart (BACKLOG §4).
   */
@@ -13,7 +13,8 @@ final case class ColumnDef(
     nullable: Boolean,
     primaryKey: Boolean,
     checks: List[Check],
-    references: Option[String] = None
+    references: Option[String] = None,
+    default: Option[String] = None
 ) {
   def quoted: String = "\"" + name + "\""
 }
@@ -24,11 +25,15 @@ object ColumnDef {
       primaryKey: Boolean = false,
       references: Option[String] = None
   )(using c: Column[A]): ColumnDef =
-    ColumnDef(name, c.pgType, c.nullable, primaryKey, c.checks, references)
+    ColumnDef(name, c.pgType, c.nullable, primaryKey, c.checks, references, c.default)
 }
 
 /** A table's columns, for the statements that address rows rather than shape. */
-final case class TableDef(name: String, columns: List[ColumnDef]) {
+final case class TableDef(
+    name: String,
+    columns: List[ColumnDef],
+    versionColumn: Option[ColumnDef] = None
+) {
   def quoted: String = "\"" + name + "\""
 
   def insert: String = {
@@ -60,12 +65,13 @@ final case class TableDef(name: String, columns: List[ColumnDef]) {
     * Setting the key to the value it already has is a no-op, and it buys the one thing that
     * matters: `encode` can be reused exactly as it is. A `set` clause that skipped the key would
     * need its own column ordering, and that is a second ordering decision to keep in step with
-    * `decode` — the same trap DESIGN §9.4 avoids for the select list. The key is bound once more at
-    * the end, for the `where`.
+    * `decode`, the same trap DESIGN §9.4 avoids for the select list. The key is bound once more
+    * after the columns, for the `where`. A version column is bound after the key.
     */
   def updateById: String = {
     val sets = columns.map(c => s"${c.quoted} = ?").mkString(", ")
-    s"update $quoted set $sets where ${idColumn.quoted} = ?"
+    val ver  = versionColumn.map(v => s" and ${v.quoted} = ?").getOrElse("")
+    s"update $quoted set $sets where ${idColumn.quoted} = ?$ver"
   }
 
   def deleteById: String = s"delete from $quoted where ${idColumn.quoted} = ?"
@@ -83,7 +89,7 @@ final case class TableDef(name: String, columns: List[ColumnDef]) {
     *
     * The owner comes **after** the key in the three keyed statements, so a caller binds the key
     * where it always bound it and the owner last. For the update that means after every column the
-    * `set` clause writes, the key, and then the owner.
+    * `set` clause writes, the key, the version if present, and then the owner.
     */
   def selectAllOrderedByIdOwnedBy(owner: ColumnDef): String =
     s"${selectWhere(s"${owner.quoted} = ?")} order by ${idColumn.quoted}"

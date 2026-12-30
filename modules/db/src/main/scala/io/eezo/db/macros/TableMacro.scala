@@ -6,7 +6,7 @@ import scala.quoted.*
 // `Expr` is excluded: `io.eezo.db.Expr` is the query predicate and `scala.quoted.Expr` is the macro
 // one, and every macro in this package needs the latter. The exclusion is local to macro sources.
 import io.eezo.db.{Expr as _, *}
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 
 /** `derives Table`. Only what needs `Quotes` is here: reading the case class, summoning the givens,
   * building the trees. Every decision that needs no compiler is in `TableRules`, where a suite
@@ -18,15 +18,16 @@ object TableMacro {
   def derive[T: Type](using q: Quotes): Expr[Table[T]] = new Expansion[T].table
 
   /** One expansion of `derives Table` for `T`. The checks run in this order: the case class checks
-    * of `Structure` and then no fields and no `id`, while the fields below are read; then the type
-    * of `id`, and then the first field with no `Column` given, while `table` runs. A model that
-    * breaks several rules is refused for the first one.
+    * of `Structure` and then no fields and no `id`, while the fields below are read; then the
+    * version field count, the type of `id`, and the first field with no `Column` given. A model
+    * that breaks several rules is refused for the first one.
     */
   private final class Expansion[T: Type](using val q: Quotes) {
     import q.reflect.*
 
     private val s         = new Structure[q.type](using q)
-    private val className = TypeRepr.of[T].typeSymbol.name
+    private val sym       = TypeRepr.of[T].typeSymbol
+    private val className = sym.name
     private val fields    = s.of[T]
     private val key       = fields(
       TableRules
@@ -46,8 +47,13 @@ object TableMacro {
             ${ encodeBody('ps, 'offset, 'value) }
           def decode(rs: ResultSet, offset: Int): T =
             ${ decodeBody('rs, 'offset) }
-          def idOf(value: T): Id[T] = ${ idOfBody('value) }
-          val cols: ColsOf[T]       = $colValues
+          def idOf(value: T): Id[T]                     = ${ idOfBody('value) }
+          override val versionColumn: Option[ColumnDef] =
+            ${ Expr(versionField.map(_._2)) }.map(columns(_))
+          override def versionOf(value: T): Option[Version]       = ${ versionOfBody('value) }
+          override def withVersion(value: T, version: Version): T =
+            ${ withVersionBody('value, 'version) }
+          val cols: ColsOf[T] = $colValues
         }
       }
     }
@@ -70,6 +76,15 @@ object TableMacro {
 
     private def columnName[A: Type](f: s.FieldInfo): Expr[String] =
       Expr(TableRules.columnName(f.name, refTarget[A].isDefined))
+
+    private val versionIndices =
+      fields.zipWithIndex.collect { case (field, i) if field.tpe =:= TypeRepr.of[Version] => i }
+    private val versionField = TableRules
+      .versionIndex(versionIndices)
+      .fold(
+        message => report.errorAndAbort(message, fields(versionIndices(1)).pos),
+        _.map(i => fields(i) -> i)
+      )
 
     private def columnDef(f: s.FieldInfo): Expr[ColumnDef] =
       f.tpe.asType match {
@@ -119,6 +134,20 @@ object TableMacro {
       f.tpe.asType match {
         case '[t] => '{ new Col[T, t](${ columnName[t](f) })(using ${ column[t](f) }) }
       }
+
+    private def versionOfBody(v: Expr[T]): Expr[Option[Version]] = versionField match {
+      case Some((vf, _)) => '{ Some(${ Select.unique(v.asTerm, vf.name).asExprOf[Version] }) }
+      case None          => '{ None }
+    }
+
+    private def withVersionBody(v: Expr[T], ver: Expr[Version]): Expr[T] = versionField match {
+      case Some((_, vIdx)) =>
+        val args = fields.zipWithIndex.map { case (f, i) =>
+          if (i == vIdx) ver.asTerm else Select.unique(v.asTerm, f.name)
+        }
+        Apply(Select(New(TypeTree.of[T]), sym.primaryConstructor), args).asExprOf[T]
+      case None => v
+    }
 
     /** The `Col` values, in declaration order.
       *

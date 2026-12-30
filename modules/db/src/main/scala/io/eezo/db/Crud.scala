@@ -1,7 +1,7 @@
 package io.eezo.db
 
 import io.eezo.db.capability.*
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 
 /** CRUD by primary key, as extensions on the derived `Table[T]`. DESIGN §8.2.
   *
@@ -24,11 +24,8 @@ extension [T](t: Table[T]) {
 
   /** Writes every column of `row`, matched by its own key.
     *
-    * The later write wins: two edits to different fields of the same row end with the second
-    * overwriting the first, including fields it never touched. That is the accepted default (DESIGN
-    * §8.6). A count of 0 is the one conflict it can still report, and it is where an optimistic
-    * concurrency check would later answer too: a version in the `where` turns a stale write into
-    * the same 0, so the signature would not change.
+    * Without a `Version` field the last write wins. With one, a count of 0 can also mean the
+    * version is stale, and a count of 1 means the stored version is one more than `row` holds.
     */
   def update(row: T)(using tx: Tx): Int = updateById(t.idOf(row), row)
 
@@ -43,16 +40,19 @@ extension [T](t: Table[T]) {
     * answer, not a failure. The caller that cares asks, and raising would have rolled back every
     * other write in the same `transact` over a row that was simply not there.
     *
-    * 0 is also all the conflict detection there is. eezo writes by primary key and tracks no
-    * versions, so when two writers edit the same row both see 1 and the later one wins silently:
-    * the earlier edit is lost without a trace. 0 says only that the row was never inserted or that
-    * something deleted it after it was read.
+    * Without a `Version` field the last write wins. With one, 0 can also mean the version is stale,
+    * and 1 means the stored version is one more than `row` holds.
     */
   def updateById(id: Id[T], row: T)(using tx: Tx): Int = {
+    val (toWrite, expected) = t.versionOf(row) match {
+      case Some(v) => (t.withVersion(row, v.next), Some(v))
+      case None    => (row, None)
+    }
     val ps = tx.connection.prepareStatement(t.updateByIdSql)
     try {
-      t.encode(ps, 1, row)
+      t.encode(ps, 1, toWrite)
       Column[Id[T]].put(ps, t.columns.size + 1, id)
+      expected.foreach(v => Column[Version].put(ps, t.columns.size + 2, v))
       ps.executeUpdate()
     } finally ps.close()
   }
@@ -90,7 +90,7 @@ extension [T](t: Table[T]) {
   def orderBy(f: ColsOf[T] -> Order[T]): Query[T] = query.orderBy(f)
 
   /** Deleting takes a predicate, always. There is no `delete()` terminal on `Query`, so a dropped
-    * `.where` during a refactor cannot silently become a table wipe — it stops compiling. DESIGN
+    * `.where` during a refactor cannot silently become a table wipe: it stops compiling. DESIGN
     * §9.4, and §3.6: destructive and risky are different, and the destructive one says its own
     * name.
     */

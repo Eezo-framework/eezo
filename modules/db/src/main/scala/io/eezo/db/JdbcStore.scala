@@ -1,6 +1,6 @@
 package io.eezo.db
 
-import io.eezo.core.{Id, OwnedStore, OwnerOf, Store}
+import io.eezo.core.{Id, OwnedStore, OwnerOf, Store, Version}
 import io.eezo.core.internal.util.snake
 import io.eezo.db.Scopes.{read, transact}
 import io.eezo.db.capability.{DB, Tx}
@@ -75,7 +75,7 @@ object JdbcStore {
   private final class Impl[A](t: Table[A]) extends Store[A] {
 
     /** Ordered by primary key, as the trait promises. `Crud`'s own `all` is deliberately unordered
-      * — db's query DSL is where a caller states an order — so this reaches for its own statement
+      * (db's query DSL is where a caller states an order) so this reaches for its own statement
       * rather than borrowing that one.
       */
     def all(): Seq[A] =
@@ -154,11 +154,21 @@ object JdbcStore {
         */
       def update(key: Id[A], row: A): Boolean =
         transact {
+          val (toWrite, expected) = t.versionOf(row) match {
+            case Some(v) => (t.withVersion(row, v.next), Some(v))
+            case None    => (row, None)
+          }
           val ps = summon[Tx].connection.prepareStatement(updateSql)
           try {
-            t.encode(ps, 1, row)
+            t.encode(ps, 1, toWrite)
             Column[Id[A]].put(ps, t.columns.size + 1, key)
-            c.put(ps, t.columns.size + 2, value)
+            expected match {
+              case Some(v) =>
+                Column[Version].put(ps, t.columns.size + 2, v)
+                c.put(ps, t.columns.size + 3, value)
+              case None =>
+                c.put(ps, t.columns.size + 2, value)
+            }
             ps.executeUpdate() == 1
           } finally ps.close()
         }

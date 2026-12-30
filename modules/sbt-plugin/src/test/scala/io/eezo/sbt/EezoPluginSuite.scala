@@ -70,8 +70,8 @@ class EezoPluginSuite extends munit.FunSuite {
       "    */\n" +
       "  private inline def storeFor[A]: io.eezo.core.Store[A] =\n" +
       "    scala.compiletime.summonFrom {\n" +
-      "      case o: io.eezo.http.Owned[A, ?] => io.eezo.http.InMemoryStore.scoped(o.ownerOf)\n" +
-      "      case _                           => io.eezo.http.InMemoryStore[A]()\n" +
+      "      case o: io.eezo.http.Owned[A, ?] => io.eezo.http.InMemoryStore.scopedForModel(o.ownerOf)\n" +
+      "      case _                           => io.eezo.http.InMemoryStore.forModel[A]\n" +
       "    }\n" +
       "\n" +
       "  /** Who may reach this route. A `given Guarded` beside the model or the page is what the\n" +

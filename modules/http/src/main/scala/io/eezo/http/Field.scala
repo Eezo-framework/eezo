@@ -6,7 +6,7 @@ import java.util.UUID
 
 import scala.annotation.implicitNotFound
 
-import io.eezo.core.{Id, Parser}
+import io.eezo.core.{Id, Parser, Version}
 
 /** One case class field, as HTML sees it.
   *
@@ -167,6 +167,8 @@ object Field {
     * than two.
     */
   given [T]: Field[Id[T]] = new Field[Id[T]]("text", _.show)
+
+  given Field[Version] = new Field[Version]("hidden", _.show)
 
   /** An optional field. Empty text and an absent key are the same thing to a browser, so both are
     * `None` here, and neither can ever be `"is required"`.

@@ -39,7 +39,8 @@ object SnapshotJson {
             bool(co("nullable")),
             bool(co("primaryKey")),
             arr(co("checks")).map(str),
-            co("references") match { case Json.Null => None; case x => Some(str(x)) }
+            co("references") match { case Json.Null => None; case x => Some(str(x)) },
+            co.get("default").flatMap { case Json.Null => None; case x => Some(str(x)) }
           )
         },
         arr(to("indexes")).map { i =>

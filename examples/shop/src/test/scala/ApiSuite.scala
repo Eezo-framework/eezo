@@ -7,6 +7,7 @@ import io.eezo.db.*
 import io.eezo.db.Scopes.{read, transact}
 import io.eezo.http.Body
 import io.eezo.http.Csrf
+import io.eezo.http.Conflict
 import io.eezo.http.Forbidden
 import io.eezo.http.Method
 import io.eezo.http.NotFound
@@ -84,14 +85,16 @@ class ApiSuite extends munit.FunSuite {
       method: Method,
       path: String,
       body: String = "",
-      token: Option[String] = None
+      token: Option[String] = None,
+      headers: Map[String, Seq[String]] = Map.empty
   ): Response =
     table.dispatch(
       Request(
         method = method,
         path = path,
         query = Map.empty,
-        headers = token.fold(Map.empty)(plain => Map("Authorization" -> Seq(s"Bearer $plain"))),
+        headers =
+          headers ++ token.fold(Map.empty)(plain => Map("Authorization" -> Seq(s"Bearer $plain"))),
         body = body.getBytes(StandardCharsets.UTF_8),
         pathParams = Map.empty
       )
@@ -270,6 +273,8 @@ class ApiSuite extends munit.FunSuite {
       val created = call(Method.POST, "/api/products", body, token = Some(plain))
 
       assertEquals(created.status, 201)
+      assertEquals(created.header("ETag"), Some("\"1\""))
+      assertEquals(json(created)("version").num.toInt, 1)
       val key = json(created)("id").str
       assertEquals(created.header("Location"), Some(s"/api/products/$key"))
       val admin = page(call(Method.GET, "/products"))
@@ -300,6 +305,62 @@ class ApiSuite extends munit.FunSuite {
     }
   }
 
+  test("a stale product form preserves the submitted values and can be saved again") {
+    shop {
+      val product    = stock("Bowl", 10)
+      val (_, token) = issued()
+      val browser    = new Browser().signIn(signedUp())
+      val edit       = page(browser.get(s"/products/${product.id.show}/edit"))
+      assert(edit.contains("""<input type="hidden" name="version" value="1">"""))
+      val updated = call(
+        Method.PUT,
+        s"/api/products/${product.id.show}",
+        """{"name":"Server bowl","price":11}""",
+        Some(token),
+        Map("If-Match" -> Seq("\"1\""))
+      )
+      assertEquals(updated.status, 200)
+      assertEquals(updated.header("ETag"), Some("\"2\""))
+      val stale = browser.send(
+        Method.PUT,
+        s"/products/${product.id.show}",
+        "name"    -> "My bowl",
+        "price"   -> "12",
+        "version" -> "1"
+      )
+      assertEquals(stale.status, 409)
+      val form = page(stale)
+      assert(form.contains("""<input type="hidden" name="version" value="2">"""))
+      assert(form.contains("""value="My bowl""""))
+      val saved = browser.send(
+        Method.PUT,
+        s"/products/${product.id.show}",
+        "name"    -> "My bowl",
+        "price"   -> "12",
+        "version" -> "2"
+      )
+      assertEquals(saved.status, 303)
+      assertEquals(read(Table[Product].findById(product.id)).map(_.version.value), Some(3L))
+    }
+  }
+
+  test("a stale If-Match is refused without replacing the product") {
+    shop {
+      val product    = stock("Plate", 7)
+      val (_, token) = issued()
+      val path       = s"/api/products/${product.id.show}"
+      val headers    = Map("If-Match" -> Seq("\"1\""))
+      assertEquals(
+        call(Method.PUT, path, """{"name":"New plate","price":8}""", Some(token), headers).status,
+        200
+      )
+      val conflict = intercept[Conflict] {
+        call(Method.PUT, path, """{"name":"Old plate","price":9}""", Some(token), headers)
+      }
+      assertEquals(conflict.detail, "Product was modified by another request")
+      assertEquals(read(Table[Product].findById(product.id)).map(_.name), Some("New plate"))
+    }
+  }
   test("orders are not exposed over JSON") {
     shop {
       intercept[NotFound](call(Method.GET, "/api/orders"))

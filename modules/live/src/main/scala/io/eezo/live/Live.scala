@@ -84,6 +84,22 @@ object Live {
     */
   def onSubmit(name: String): Attr = SubmitAttr := name
 
+  /** Renders an inline stale-data conflict banner for a live component, with a reload action and an
+    * optional overwrite action.
+    */
+  def conflictBanner(
+      message: String,
+      reloadEvent: String = "reload",
+      overwriteEvent: Option[String] = None
+  ): Html =
+    Tags.div(
+      Attrs.cls  := "eezo-conflict",
+      Attrs.role := "alert",
+      Tags.p(message),
+      Tags.button(Attrs.tpe := "button", onClick(reloadEvent), "Reload latest"),
+      overwriteEvent.toSeq.map(ev => Tags.button(Attrs.tpe := "button", onClick(ev), "Overwrite"))
+    )
+
   /** The opt-out for a subtree some other script owns (a chart, an embedded editor): eezo still
     * patches the marked element's own attributes but never its children (design/live.md §1.1 on
     * §4.6). The round-trip guarantee deliberately ends at this attribute.

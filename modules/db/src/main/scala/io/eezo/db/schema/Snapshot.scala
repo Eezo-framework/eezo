@@ -10,7 +10,8 @@ final case class ColumnSnap(
     nullable: Boolean,
     primaryKey: Boolean,
     checks: List[String],
-    references: Option[String]
+    references: Option[String],
+    default: Option[String] = None
 ) {
   def toJson: Json = Json.Obj(
     List(
@@ -20,7 +21,7 @@ final case class ColumnSnap(
       "primaryKey" -> Json.Bool(primaryKey),
       "checks"     -> Json.Arr(checks.map(Json.Str(_))),
       "references" -> references.map(Json.Str(_)).getOrElse(Json.Null)
-    )
+    ) ++ default.map(d => "default" -> Json.Str(d))
   )
 }
 
@@ -62,6 +63,7 @@ object Snapshot {
       c.nullable,
       c.primaryKey,
       c.checks.map(ck => canonicalCheck(ck.render(c.name))).sorted, // unquoted name
-      c.references
+      c.references,
+      c.default
     )
 }

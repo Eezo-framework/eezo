@@ -1,6 +1,7 @@
 package io.eezo.json.upickle
 
 import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 import scala.compiletime.{erasedValue, summonFrom, summonInline}
@@ -21,7 +22,7 @@ import _root_.upickle.core.{
 import _root_.upickle.default.{ReadWriter, Reader, Writer, macroRW, readwriter}
 import ujson.{BytesRenderer, JsVisitor, ParsingFailedException, Readable}
 
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 import io.eezo.http.api.Serde
 
 /** A key crosses the wire as the text [[io.eezo.core.Id.show]] gives, the same text it has in a
@@ -30,6 +31,12 @@ import io.eezo.http.api.Serde
   */
 given idReadWriter[A]: ReadWriter[Id[A]] =
   readwriter[String].bimap[Id[A]](_.show, text => Id(UUID.fromString(text)))
+
+given versionReadWriter: ReadWriter[Version] =
+  readwriter[Long].bimap[Version](
+    _.value,
+    n => if (n >= 1L) Version(n) else throw Abort("is not a valid version")
+  )
 
 /** The [[io.eezo.http.api.Serde]] of any model, through upickle.
   *
@@ -179,11 +186,47 @@ private final class UpickleSerde[A](val rw: ReadWriter[A]) extends Serde[A] {
 
   def serialize(value: A): String = _root_.upickle.default.write(value)(using rw)
 
+  override def serialize(value: A, version: Option[(String, Version)]): String =
+    version.fold(serialize(value)) { v =>
+      val renderer = BytesRenderer().asInstanceOf[JsVisitor[Any, ByteArrayOutputStream]]
+      val output   = Decided(renderer, Map.empty, Some(v))
+      val bytes    = Readable.fromString(serialize(value)).transform(output)
+      if (!output.sawObject)
+        throw new IllegalStateException("a versioned model must be written as a JSON object")
+      new String(bytes.toByteArray, StandardCharsets.UTF_8)
+    }
+
   def deserialize(body: Array[Byte]): Either[Serde.Failure, A] =
     parsed(body).flatMap(_ => fitted(body, rw))
 
   def deserialize(body: Array[Byte], decided: Map[String, Id[Any]]): Either[Serde.Failure, A] =
-    parsed(body).flatMap(_ => fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap)))
+    parsed(body).flatMap(_ => fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap, None)))
+
+  override def deserialize(
+      body: Array[Byte],
+      decided: Map[String, Id[Any]],
+      version: Option[(String, Version)]
+  ): Either[Serde.Failure, A] =
+    parsed(body).flatMap(_ =>
+      fitted(body, Decided(rw, decided.view.mapValues(_.show).toMap, version))
+    )
+
+  override def deserializeUpdate(
+      body: Array[Byte],
+      decided: Map[String, Id[Any]],
+      field: String,
+      expected: Option[Version]
+  ): Either[Serde.Failure, A] =
+    parsed(body).flatMap { _ =>
+      val visitor =
+        Decided(rw, decided.view.mapValues(_.show).toMap, expected.map(field -> _), Some(field))
+      val result = fitted(body, visitor)
+      if (visitor.sawObject && !visitor.sawVersion && expected.isEmpty)
+        Left(Serde.Failure.Unfit(s"$field is required"))
+      else if (visitor.mismatched)
+        Left(Serde.Failure.Mismatched(s"If-Match does not match $field"))
+      else result
+    }
 
   private def parsed(body: Array[Byte]): Either[Serde.Failure, Unit] =
     traced(
@@ -215,9 +258,10 @@ private final class ElementReader[E](serde: Serde[E]) extends JsVisitor[Any, E] 
     BytesRenderer().asInstanceOf[JsVisitor[Any, ByteArrayOutputStream]]
 
   private def read(body: ByteArrayOutputStream): E = serde.deserialize(body.toByteArray) match {
-    case Right(value)                       => value
-    case Left(Serde.Failure.Malformed(why)) => throw Abort(why)
-    case Left(Serde.Failure.Unfit(why))     => throw Abort(why)
+    case Right(value)                        => value
+    case Left(Serde.Failure.Malformed(why))  => throw Abort(why)
+    case Left(Serde.Failure.Unfit(why))      => throw Abort(why)
+    case Left(Serde.Failure.Mismatched(why)) => throw Abort(why)
   }
 
   def visitArray(length: Int, index: Int): ArrVisitor[Any, E] =
@@ -253,14 +297,24 @@ private final class ElementWriter[E](serde: Serde[E]) extends Writer[E] {
   }
 }
 
-private final class Decided[A](model: Visitor[Any, A], decided: Map[String, String])
-    extends Visitor.Delegate[Any, A](model) {
+private final class Decided[A](
+    model: Visitor[Any, A],
+    decided: Map[String, String],
+    version: Option[(String, Version)],
+    checkVersion: Option[String] = None
+) extends Visitor.Delegate[Any, A](model) {
+
+  var sawObject  = false
+  var sawVersion = false
+  var mismatched = false
 
   override def visitObject(length: Int, jsonableKeys: Boolean, index: Int): ObjVisitor[Any, A] = {
+    sawObject = true
     val fields = model.visitObject(length, jsonableKeys, index)
     new ObjVisitor[Any, A] {
       private var keyIndex = index
       private var skipping = false
+      private var checking = false
 
       def visitKey(index: Int): Visitor[?, ?] = {
         keyIndex = index
@@ -269,19 +323,30 @@ private final class Decided[A](model: Visitor[Any, A], decided: Map[String, Stri
 
       def visitKeyValue(name: Any): Unit = {
         val text = name.toString
-        skipping = decided.contains(text)
+        if (checkVersion.contains(text)) sawVersion = true
+        checking = checkVersion.contains(text) && version.isDefined
+        skipping = decided.contains(text) || version.exists(_._1 == text)
         if (!skipping) named(text, keyIndex)
       }
 
-      def subVisitor: Visitor[?, ?] = if (skipping) NoOpVisitor else fields.subVisitor
+      def subVisitor: Visitor[?, ?] =
+        if (checking) versionReadWriter
+        else if (skipping) NoOpVisitor
+        else fields.subVisitor
 
       def visitValue(value: Any, index: Int): Unit =
-        if (!skipping) fields.visitValue(value, index)
+        if (checking) {
+          if (!version.exists(_._2 == value.asInstanceOf[Version])) mismatched = true
+        } else if (!skipping) fields.visitValue(value, index)
 
       def visitEnd(index: Int): A = {
         decided.foreach { (name, key) =>
           named(name, index)
           fields.visitValue(fields.subVisitor.visitString(key, index), index)
+        }
+        version.foreach { (name, v) =>
+          named(name, index)
+          fields.visitValue(fields.subVisitor.visitInt64(v.value, index), index)
         }
         fields.visitEnd(index)
       }

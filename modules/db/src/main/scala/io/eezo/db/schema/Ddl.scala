@@ -34,7 +34,8 @@ object Ddl {
         .map { c =>
           val nn = if (c.nullable || c.primaryKey) "" else " not null"
           val pk = if (c.primaryKey) " primary key" else ""
-          s"  ${q(c.name)} ${c.pgType}$nn$pk${checks(c)}"
+          val df = c.default.map(d => s" default $d").getOrElse("")
+          s"  ${q(c.name)} ${c.pgType}$nn$pk$df${checks(c)}"
         }
         .mkString(",\n")
       s"create table ${q(t.name)} (\n$cols\n)"
@@ -43,7 +44,8 @@ object Ddl {
 
     case Change.AddColumn(t, c) =>
       val nn = if (c.nullable) "" else " not null"
-      s"alter table ${q(t)} add column ${q(c.name)} ${c.pgType}$nn${checks(c)}"
+      val df = c.default.map(d => s" default $d").getOrElse("")
+      s"alter table ${q(t)} add column ${q(c.name)} ${c.pgType}$nn$df${checks(c)}"
 
     case Change.DropColumn(t, c) => s"alter table ${q(t)} drop column ${q(c)}"
 

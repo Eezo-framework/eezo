@@ -3,7 +3,7 @@ package io.eezo.db
 import java.sql.{PreparedStatement, ResultSet}
 import scala.annotation.implicitNotFound
 import io.eezo.db.macros.TableMacro
-import io.eezo.core.Id
+import io.eezo.core.{Id, Version}
 
 @implicitNotFound(
   "No Table instance for ${T}.\n" +
@@ -26,13 +26,17 @@ trait Table[T] {
   def cols: ColsOf[T]
 
   /** The row's primary key, read from the mandatory `id` field. Emitted by the macro, because only
-    * it knows the field exists — the trait cannot express "has an `id`".
+    * it knows the field exists; the trait cannot express "has an `id`".
     */
   def idOf(value: T): Id[T]
 
+  def versionColumn: Option[ColumnDef]           = None
+  def versionOf(value: T): Option[Version]       = None
+  def withVersion(value: T, version: Version): T = { val _ = version; value }
+
   // `lazy val`, not `def`: these are fixed per table, and a query should not rebuild its own
   // prefix — only the `where`/`order by`/`limit` tail varies (DESIGN §9.3).
-  final lazy val tableDef: TableDef    = TableDef(tableName, columns)
+  final lazy val tableDef: TableDef    = TableDef(tableName, columns, versionColumn)
   final lazy val insertSql: String     = tableDef.insert
   final lazy val selectAllSql: String  = tableDef.selectAll
   final lazy val selectByIdSql: String = tableDef.selectById

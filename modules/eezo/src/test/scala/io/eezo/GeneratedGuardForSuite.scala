@@ -239,8 +239,8 @@ object PublicStores {
     */
   private inline def storeFor[A]: io.eezo.core.Store[A] =
     scala.compiletime.summonFrom {
-      case o: io.eezo.http.Owned[A, ?] => io.eezo.http.InMemoryStore.scoped(o.ownerOf)
-      case _                           => io.eezo.http.InMemoryStore[A]()
+      case o: io.eezo.http.Owned[A, ?] => io.eezo.http.InMemoryStore.scopedForModel(o.ownerOf)
+      case _                           => io.eezo.http.InMemoryStore.forModel[A]
     }
   // format: on
 
@@ -271,10 +271,10 @@ object DbStores {
               io.eezo.db.JdbcStore[A]()(using t),
               io.eezo.db.JdbcStore.owned(o.ownerOf)(using t, summon)
             )
-          case _ => io.eezo.http.InMemoryStore.scoped(o.ownerOf)
+          case _ => io.eezo.http.InMemoryStore.scopedForModel(o.ownerOf)
         }
       case t: io.eezo.db.Table[A] => io.eezo.db.JdbcStore[A]()(using t)
-      case _                      => io.eezo.http.InMemoryStore[A]()
+      case _                      => io.eezo.http.InMemoryStore.forModel[A]
     }
   // format: on
 

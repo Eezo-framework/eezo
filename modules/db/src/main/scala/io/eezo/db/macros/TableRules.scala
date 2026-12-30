@@ -1,6 +1,7 @@
 package io.eezo.db.macros
 
 import io.eezo.core.internal.util.snake
+import io.eezo.core.internal.VersionRules
 
 /** The decisions of `derives Table` that need no compiler: the names a table and its columns get,
   * where the key is, and the text of each compile error.
@@ -31,6 +32,9 @@ private[db] object TableRules {
 
   def wrongKeyType(className: String, shown: String): String =
     s"`id` must be `Id[$className]`, but is `$shown`."
+
+  def versionIndex(indices: List[Int]): Either[String, Option[Int]] =
+    VersionRules.index(indices)
 
   def noMapping(shown: String, fieldName: String): String =
     s"""No database mapping for $shown at field `$fieldName`.

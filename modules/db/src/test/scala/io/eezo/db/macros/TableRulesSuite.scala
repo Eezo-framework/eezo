@@ -39,6 +39,15 @@ class TableRulesSuite extends FunSuite {
     assertEquals(TableRules.keyIndex("Book", List("id")), Right(0))
   }
 
+  test("a table has at most one version field") {
+    assertEquals(TableRules.versionIndex(Nil), Right(None))
+    assertEquals(TableRules.versionIndex(List(2)), Right(Some(2)))
+    assertEquals(
+      TableRules.versionIndex(List(1, 2)),
+      Left("A model can have at most one `Version` field.")
+    )
+  }
+
   test("a model with no fields is refused before its key is looked for") {
     assertEquals(TableRules.keyIndex("Empty", Nil), Left("Empty has no fields."))
   }

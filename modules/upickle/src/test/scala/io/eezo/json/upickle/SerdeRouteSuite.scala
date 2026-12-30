@@ -90,9 +90,10 @@ class SerdeRouteSuite extends munit.FunSuite with ServerFixtures {
 
   private def adapterReason(body: String): String =
     summon[api.Serde[Basket]].deserialize(body.getBytes("UTF-8")) match {
-      case Left(api.Serde.Failure.Malformed(reason)) => reason
-      case Left(api.Serde.Failure.Unfit(reason))     => reason
-      case Right(value)                              => fail(s"the body read as $value")
+      case Left(api.Serde.Failure.Malformed(reason))  => reason
+      case Left(api.Serde.Failure.Unfit(reason))      => reason
+      case Left(api.Serde.Failure.Mismatched(reason)) => reason
+      case Right(value)                               => fail(s"the body read as $value")
     }
 
   test("a body that is not JSON answers 400 as problem+json, with the adapter's reason") {
