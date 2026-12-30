@@ -172,6 +172,12 @@ object Layout {
             Attrs.rel  := "noopener",
             "MIT License"
           ),
+          ". ",
+          a(
+            Attrs.href := s"${Pages.Repository}/blob/main/SECURITY.md",
+            Attrs.rel  := "noopener",
+            "Security"
+          ),
           ". Site built with Eezo, of course."
         ),
         p(

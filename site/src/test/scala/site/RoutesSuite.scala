@@ -83,6 +83,13 @@ class RoutesSuite extends FunSuite {
     }
   }
 
+  test("every page links the security policy on main from the footer") {
+    val link =
+      s"""<a href="${Pages.Repository}/blob/main/SECURITY.md" rel="noopener">Security</a>"""
+    for (path <- Seq("/", "/docs", "/docs/explanation/deployment"))
+      assert(page(get(path)).contains(link), s"$path: the footer")
+  }
+
   test("highlight.js is served out of the jar") {
     val core = get("/assets/hljs/highlight.min.js")
     assertEquals(core.status, 200)
