@@ -101,6 +101,18 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
+  test("a blank host override fails startup") {
+    List("", "  ").foreach { host =>
+      val failure = intercept[IllegalArgumentException] {
+        HttpServer.start(0, hello, HttpConfig(host = Some(host))).stop()
+      }
+      assertEquals(
+        failure.getMessage,
+        "HttpApp.host cannot be blank. Use None to listen on all interfaces."
+      )
+    }
+  }
+
   test("the dev serving line brackets IPv6 addresses exactly once") {
     assertEquals(HttpServer.servingLine(None, 8080), "serving on http://localhost:8080")
     assertEquals(

@@ -221,6 +221,11 @@ private[eezo] object HttpServer {
     * an unbounded outgoing frame queue that grew a single stalled connection to 293.6 MiB of heap.
     */
   private def build(port: Int, routes: RouteTable, config: HttpConfig): Server = {
+    if (config.host.exists(_.isBlank))
+      throw new IllegalArgumentException(
+        "HttpApp.host cannot be blank. Use None to listen on all interfaces."
+      )
+
     val pool = new VirtualThreadPool()
     // No semaphore ceiling. The pool's default caps concurrent tasks, which reintroduces the
     // queueing that virtual threads exist to remove.
