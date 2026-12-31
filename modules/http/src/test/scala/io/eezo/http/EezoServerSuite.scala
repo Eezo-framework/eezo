@@ -101,6 +101,21 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
+  test("localhost binds a loopback address") {
+    withBoundAddress(HttpConfig(host = Some("localhost"))) { case (bound, host, port) =>
+      assertEquals(host, Some("localhost"))
+      assert(bound.getAddress.isLoopbackAddress)
+      assertReachable(bound, port, target = bound.getAddress.getHostAddress)
+    }
+  }
+
+  test("an unavailable address fails startup") {
+    val failure = intercept[java.io.IOException] {
+      HttpServer.start(0, hello, HttpConfig(host = Some("192.0.2.1"))).stop()
+    }
+    assertEquals(failure.getMessage, "Failed to bind to /192.0.2.1:0")
+  }
+
   test("a blank host override fails startup") {
     List("", "  ").foreach { host =>
       val failure = intercept[IllegalArgumentException] {
