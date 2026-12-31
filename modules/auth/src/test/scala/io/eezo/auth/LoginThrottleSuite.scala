@@ -1,0 +1,637 @@
+package io.eezo.auth
+
+import java.net.InetAddress
+import java.time.Duration
+import java.util.Locale
+import java.util.concurrent.atomic.{AtomicInteger, AtomicLong}
+import java.util.concurrent.{
+  ConcurrentLinkedQueue,
+  CountDownLatch,
+  CyclicBarrier,
+  ExecutionException,
+  FutureTask,
+  TimeUnit
+}
+import java.util.logging.{Handler, Level, LogRecord, Logger}
+
+import scala.jdk.CollectionConverters.*
+
+import io.eezo.http.SourceIps
+
+class LoginThrottleSuite extends munit.FunSuite {
+
+  import LoginThrottle.{Limits, Result}
+
+  private val limits = Limits(
+    pair = 3,
+    network = 8,
+    window = Duration.ofSeconds(60),
+    inProgress = 2,
+    waiting = 64,
+    entries = 100
+  )
+
+  private val logger     = Logger.getLogger("io.eezo.auth")
+  private val propagates = logger.getUseParentHandlers
+
+  override def beforeAll(): Unit = logger.setUseParentHandlers(false)
+
+  override def afterAll(): Unit = logger.setUseParentHandlers(propagates)
+
+  private val office = from("192.0.2.1")
+
+  private def from(address: String): SourceIps = SourceIps.direct(InetAddress.getByName(address))
+
+  private final class Time(start: Long = 0) {
+    private val nanos                     = new AtomicLong(start)
+    def now(): Long                       = nanos.get
+    def advance(duration: Duration): Unit = { val _ = nanos.addAndGet(duration.toNanos) }
+  }
+
+  private def throttle(limits: Limits = limits, time: Time = new Time): LoginThrottle =
+    new LoginThrottle(limits, time.now)
+
+  private def onVirtualThread[A](body: => A): FutureTask[A] = {
+    val task = new FutureTask(() => body)
+    val _    = Thread.ofVirtual().start(task)
+    task
+  }
+
+  private def settled[A](task: FutureTask[A]): A = task.get(10, TimeUnit.SECONDS)
+
+  private def reached(latch: CountDownLatch): Unit = assert(latch.await(10, TimeUnit.SECONDS))
+
+  private def admittedOf(attempts: Int, admitted: Int, limits: Limits)(
+      email: Int => String
+  ): Unit = {
+    val login   = throttle(limits)
+    val checks  = new AtomicInteger
+    val refused = new CountDownLatch(attempts - admitted)
+    val release = new CountDownLatch(1)
+    val results = List.tabulate(attempts) { n =>
+      onVirtualThread {
+        val result = login.attempt(office, email(n)) {
+          val _ = checks.incrementAndGet()
+          release.await()
+          false
+        }
+        if (result != Result.Rejected) refused.countDown()
+        result
+      }
+    }
+    try reached(refused)
+    finally release.countDown()
+    val counts = results.map(settled).groupMapReduce(identity)(_ => 1)(_ + _)
+    assertEquals(
+      counts,
+      Map[Result, Int](
+        Result.Rejected    -> admitted,
+        Result.Limited(60) -> (attempts - admitted)
+      )
+    )
+    assertEquals(checks.get, admitted)
+  }
+
+  test("parallel wrong passwords on one pair key pay for exactly the pair limit of checks") {
+    admittedOf(
+      200,
+      admitted = 5,
+      limits.copy(pair = 5, network = 25, inProgress = 8, waiting = 200)
+    ) { _ =>
+      "ann@example.com"
+    }
+  }
+
+  test("parallel invented emails of one Client network pay for exactly the network limit") {
+    admittedOf(
+      200,
+      admitted = 25,
+      limits.copy(pair = 5, network = 25, inProgress = 32, waiting = 200)
+    ) { n => s"invented$n@example.com" }
+  }
+
+  private def tried(
+      login: LoginThrottle,
+      email: String,
+      matched: Boolean,
+      ips: SourceIps = office
+  ): Result = settled(onVirtualThread(login.attempt(ips, email)(matched)))
+
+  private def fails(login: LoginThrottle, email: String, times: Int): Unit =
+    (1 to times).foreach { _ =>
+      assertEquals(tried(login, email, matched = false), Result.Rejected, clue(email))
+    }
+
+  test("an entry dies at the end of its window, wherever the monotonic time starts") {
+    val half = limits.window.dividedBy(2).toNanos
+    List(0L, -1L, -half, Long.MinValue, Long.MaxValue, Long.MaxValue - half).foreach { start =>
+      val time  = new Time(start)
+      val login = throttle(time = time)
+      fails(login, "ann@example.com", times = 3)
+      time.advance(limits.window.minusNanos(1))
+      assertEquals(correct(login, "ann@example.com"), Result.Limited(1), clue(start))
+      time.advance(Duration.ofNanos(1))
+      fails(login, "ann@example.com", times = 3)
+      assertEquals(correct(login, "ann@example.com"), Result.Limited(60), clue(start))
+    }
+  }
+
+  private final class Held(login: LoginThrottle, email: String, matched: Boolean) {
+    private val entered = new CountDownLatch(1)
+    private val release = new CountDownLatch(1)
+    private val result  = onVirtualThread {
+      login.attempt(office, email) {
+        entered.countDown()
+        release.await()
+        matched
+      }
+    }
+    reached(entered)
+
+    def ends(): Unit = {
+      release.countDown()
+      assertEquals(settled(result), if (matched) Result.Matched else Result.Rejected)
+    }
+  }
+
+  private def correct(login: LoginThrottle, email: String): Result =
+    tried(login, email, matched = true)
+
+  test("correct logins of one Client network, more than C and than its limit, are all admitted") {
+    val login    = throttle(limits.copy(inProgress = 4, network = 5, waiting = 60))
+    val together = new CyclicBarrier(4)
+    val running  = new AtomicInteger
+    val most     = new AtomicInteger
+    val results  = List.tabulate(64) { n =>
+      onVirtualThread {
+        login.attempt(office, s"student$n@example.com") {
+          val _ = most.accumulateAndGet(running.incrementAndGet(), math.max)
+          val _ = together.await(10, TimeUnit.SECONDS)
+          val _ = running.decrementAndGet()
+          true
+        }
+      }
+    }
+    assertEquals(results.map(settled).toSet, Set(Result.Matched))
+    assertEquals(most.get, 4)
+  }
+
+  test("only C logins and the waiting places are inside, and every other attempt is busy") {
+    val login   = throttle(limits.copy(inProgress = 2, waiting = 3))
+    val busy    = new CountDownLatch(40 - 5)
+    val release = new CountDownLatch(1)
+    val results = List.tabulate(40) { n =>
+      onVirtualThread {
+        val result = login.attempt(office, s"student$n@example.com") {
+          release.await()
+          true
+        }
+        if (result == Result.Busy) busy.countDown()
+        result
+      }
+    }
+    reached(busy)
+    assertEquals(correct(login, "late@example.com"), Result.Busy)
+    release.countDown()
+    val counts = results.map(settled).groupMapReduce(identity)(_ => 1)(_ + _)
+    assertEquals(counts, Map[Result, Int](Result.Matched -> 5, Result.Busy -> 35))
+    assertEquals(correct(login, "late@example.com"), Result.Matched)
+  }
+
+  test("a key at its limit by recorded failures is refused with no waiting place taken") {
+    val login = throttle(limits.copy(inProgress = 1, waiting = 0))
+    fails(login, "ann@example.com", times = 3)
+    val held = new Held(login, "bob@example.com", matched = true)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+    assertEquals(correct(login, "cid@example.com"), Result.Busy)
+    held.ends()
+  }
+
+  test("a key full of logins in progress passes the check before the wait") {
+    val login = throttle(limits.copy(pair = 1, network = 2, inProgress = 1, waiting = 0))
+    val held  = new Held(login, "ann@example.com", matched = true)
+    assertEquals(correct(login, "ann@example.com"), Result.Busy)
+    held.ends()
+    assertEquals(correct(login, "ann@example.com"), Result.Matched)
+  }
+
+  test("an exception of the password check gives back place, turn and count, with no failure") {
+    val login  = throttle(limits.copy(pair = 1, network = 1, inProgress = 1, waiting = 0))
+    val broken = new IllegalStateException("broken")
+    val thrown = intercept[IllegalStateException] {
+      login.attempt(office, "ann@example.com")(throw broken)
+    }
+    assert(thrown eq broken)
+    assertEquals(correct(login, "ann@example.com"), Result.Matched)
+  }
+
+  private def untilWaiting(thread: Thread): Unit =
+    while (!Set(Thread.State.WAITING, Thread.State.TERMINATED).contains(thread.getState))
+      Thread.onSpinWait()
+
+  test("an interrupt during the wait gives the waiting place back and counts nothing") {
+    val login   = throttle(limits.copy(pair = 1, network = 2, inProgress = 1, waiting = 1))
+    val held    = new Held(login, "ann@example.com", matched = true)
+    val waiting = new FutureTask(() => login.attempt(office, "bob@example.com")(true))
+    val thread  = Thread.ofVirtual().start(waiting)
+    untilWaiting(thread)
+    assertEquals(correct(login, "bob@example.com"), Result.Busy)
+    thread.interrupt()
+    val thrown = intercept[ExecutionException](settled(waiting)).getCause
+    assertEquals(thrown.getClass.getName, classOf[InterruptedException].getName)
+    val next = onVirtualThread(login.attempt(office, "bob@example.com")(false))
+    held.ends()
+    assertEquals(settled(next), Result.Rejected)
+  }
+
+  test("a person who waits gets the turn before an attempt that comes later") {
+    (1 to 1000).foreach { round =>
+      val login   = throttle(limits.copy(inProgress = 1, waiting = 2))
+      val order   = new ConcurrentLinkedQueue[String]
+      val entered = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val first   = new FutureTask(() => {
+        val held = login.attempt(office, "first@example.com") {
+          entered.countDown()
+          release.await()
+          true
+        }
+        (held, login.attempt(office, "later@example.com")(order.add("later")))
+      })
+      val waits =
+        new FutureTask(() => login.attempt(office, "waits@example.com")(order.add("waits")))
+      val _ = Thread.ofPlatform().start(first)
+      reached(entered)
+      untilWaiting(Thread.ofVirtual().start(waits))
+      release.countDown()
+      assertEquals(settled(first), (Result.Matched, Result.Matched))
+      assertEquals(settled(waits), Result.Matched)
+      assertEquals(order.asScala.toList, List("waits", "later"), clue(round))
+    }
+  }
+
+  private def keysOf(email: String, ips: SourceIps = office): List[String] = {
+    val login = throttle()
+    assertEquals(tried(login, email, matched = false, ips), Result.Rejected)
+    login.keys
+  }
+
+  test("an email of 1 MiB makes a key of the size of a short one, a digest that holds no email") {
+    val long  = keysOf("a" * (1024 * 1024))
+    val short = keysOf("ann@example.com")
+    assertEquals(long.size, 2)
+    assertEquals((long ++ short).map(_.length), List.fill(4)(64))
+    assert((long ++ short).forall(_.forall("0123456789abcdef".contains(_))))
+    assertNotEquals(long.head, short.head)
+    assertEquals(long.last, short.last)
+  }
+
+  test("the spaces around an email and its case do not change the pair key") {
+    val expected = keysOf("admin@x")
+    List("Admin@x", " admin@x ", "ADMIN@X").foreach { typed =>
+      assertEquals(keysOf(typed), expected, clue(typed))
+    }
+  }
+
+  test("the suites of auth have a JVM of their own, so a default locale reaches no other module") {
+    intercept[ClassNotFoundException](ClassLoader.getSystemClassLoader.loadClass("xsbt.boot.Boot"))
+  }
+
+  test("the default locale does not change the pair key of an email that holds the letter I") {
+    val expected = keysOf("admin@x")
+    val before   = Locale.getDefault
+    try {
+      Locale.setDefault(Locale.forLanguageTag("tr"))
+      assertEquals("ADMIN".toLowerCase, "adm\u0131n")
+      List("ADMIN@x", "admin@x", " Admin@x ").foreach { typed =>
+        assertEquals(keysOf(typed), expected, clue(typed))
+      }
+    } finally Locale.setDefault(before)
+  }
+
+  test("an empty email does not make the pair key equal to the network key") {
+    assertEquals(keysOf("").distinct.size, 2)
+  }
+
+  test("an IPv4 address and a chosen email do not make the key of an IPv6 network") {
+    val inside = "abcd" + "\u0000" * 8
+    val ipv4   = from("32.1.13.184")
+    val ipv6   = from("2001:db8:6162:6364::1")
+    assertNotEquals(keysOf(inside + "ann@x", ipv4).head, keysOf("ann@x", ipv6).head)
+    assertNotEquals(keysOf(inside + "ann@x", ipv4).last, keysOf("ann@x", ipv6).last)
+  }
+
+  test("two addresses of one IPv6 /64 make one network key") {
+    assertEquals(keysOf("ann@x", from("2001:db8::1")), keysOf("ann@x", from("2001:db8::2")))
+  }
+
+  test("the window starts at the first attempt of a key, a correct one included") {
+    val time  = new Time
+    val login = throttle(time = time)
+    assertEquals(correct(login, "ann@example.com"), Result.Matched)
+    time.advance(Duration.ofSeconds(20))
+    fails(login, "ann@example.com", times = 3)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(40))
+  }
+
+  test("a correct login changes no count of failures") {
+    val login = throttle()
+    fails(login, "ann@example.com", times = 2)
+    assertEquals(correct(login, "ann@example.com"), Result.Matched)
+    fails(login, "ann@example.com", times = 1)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("a sweep at an attempt on one key removes the dead entries of the others") {
+    val time  = new Time
+    val login = throttle(time = time)
+    fails(login, "ann@example.com", times = 1)
+    time.advance(Duration.ofSeconds(1))
+    fails(login, "bob@example.com", times = 1)
+    time.advance(limits.window.minusSeconds(1))
+    assertEquals(login.keys.size, 3)
+    fails(login, "cid@example.com", times = 1)
+    assertEquals(
+      login.keys.toSet,
+      (keysOf("bob@example.com").take(1) ++ keysOf("cid@example.com")).toSet
+    )
+  }
+
+  test("a refused attempt opens no entry, changes no count and does not move the window") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 2, network = 4), time)
+    fails(login, "ann@example.com", times = 2)
+    val before = login.keys
+    time.advance(Duration.ofSeconds(30))
+    (1 to 10).foreach { _ =>
+      assertEquals(correct(login, "ann@example.com"), Result.Limited(30))
+    }
+    assertEquals(login.keys, before)
+    fails(login, "bob@example.com", times = 2)
+    (1 to 10).foreach { n =>
+      assertEquals(correct(login, s"invented$n@example.com"), Result.Limited(30))
+    }
+    assertEquals(login.keys, before ++ keysOf("bob@example.com").take(1))
+    time.advance(Duration.ofSeconds(30))
+    fails(login, "ann@example.com", times = 2)
+  }
+
+  test("an admission refused by the network key leaves nothing on the pair key") {
+    val login = throttle(limits.copy(pair = 1, network = 2, inProgress = 3))
+    val held  = List("ann@example.com", "bob@example.com").map(new Held(login, _, matched = true))
+    val keys  = login.keys
+    assertEquals(correct(login, "cid@example.com"), Result.Limited(60))
+    assertEquals(login.keys, keys)
+    held.foreach(_.ends())
+    fails(login, "cid@example.com", times = 1)
+  }
+
+  test("an admission refused by the pair key leaves nothing on the network key") {
+    val login = throttle(limits.copy(pair = 1, network = 2, inProgress = 3))
+    val held  = new Held(login, "ann@example.com", matched = true)
+    (1 to 10).foreach { _ =>
+      assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+    }
+    held.ends()
+    fails(login, "ann@example.com", times = 1)
+    fails(login, "bob@example.com", times = 1)
+    assertEquals(correct(login, "cid@example.com"), Result.Limited(60))
+  }
+
+  test("a busy attempt opens no entry and changes no count") {
+    val login = throttle(limits.copy(pair = 2, inProgress = 1, waiting = 0))
+    fails(login, "ann@example.com", times = 1)
+    val held = new Held(login, "bob@example.com", matched = true)
+    val keys = login.keys
+    List("ann@example.com", "ann@example.com", "cid@example.com").foreach { email =>
+      assertEquals(tried(login, email, matched = false), Result.Busy)
+    }
+    assertEquals(login.keys, keys)
+    held.ends()
+    fails(login, "ann@example.com", times = 1)
+  }
+
+  test("the seconds are the time to the end of the window, rounded up") {
+    val time  = new Time
+    val login = throttle(time = time)
+    fails(login, "ann@example.com", times = 3)
+    List(
+      Duration.ZERO           -> 60L,
+      Duration.ofNanos(1)     -> 60L,
+      Duration.ofSeconds(1)   -> 59L,
+      Duration.ofMillis(1500) -> 59L,
+      Duration.ofSeconds(59)  -> 1L
+    ).foldLeft(Duration.ZERO) { case (passed, (elapsed, seconds)) =>
+      time.advance(elapsed.minus(passed))
+      assertEquals(correct(login, "ann@example.com"), Result.Limited(seconds), clue(elapsed))
+      elapsed
+    }
+  }
+
+  test("with the two keys at the limit the seconds go to the later of the two ends") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 2, network = 3), time)
+    fails(login, "cid@example.com", times = 1)
+    time.advance(Duration.ofSeconds(30))
+    fails(login, "ann@example.com", times = 2)
+    assertEquals(correct(login, "bob@example.com"), Result.Limited(30))
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("the later of the two ends can be the end of the network key") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 2, network = 3), time)
+    fails(login, "cid@example.com", times = 1)
+    time.advance(Duration.ofSeconds(30))
+    fails(login, "ann@example.com", times = 1)
+    time.advance(Duration.ofSeconds(30))
+    fails(login, "bob@example.com", times = 2)
+    fails(login, "ann@example.com", times = 1)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("a failed login that ends after its window opens a new entry with one failure") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 2), time)
+    val late  = new Held(login, "ann@example.com", matched = false)
+    time.advance(limits.window)
+    late.ends()
+    assertEquals(login.keys, keysOf("ann@example.com"))
+    fails(login, "ann@example.com", times = 1)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("a correct login that ends after its window opens no entry") {
+    val time  = new Time
+    val login = throttle(time = time)
+    val late  = new Held(login, "ann@example.com", matched = true)
+    time.advance(limits.window)
+    late.ends()
+    assertEquals(login.keys, Nil)
+    fails(login, "ann@example.com", times = 3)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("a late login gives back its own place, not that of a login on the newer entry") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 2, network = 2), time)
+    val late  = new Held(login, "ann@example.com", matched = true)
+    time.advance(limits.window)
+    val newer = new Held(login, "ann@example.com", matched = true)
+    late.ends()
+    fails(login, "ann@example.com", times = 1)
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+    assertEquals(correct(login, "bob@example.com"), Result.Limited(60))
+    newer.ends()
+  }
+
+  test("a late failed login adds its failure to the newer entry") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 2), time)
+    val late  = new Held(login, "ann@example.com", matched = false)
+    time.advance(limits.window)
+    fails(login, "ann@example.com", times = 1)
+    late.ends()
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("a late failed login that puts a key above its limit leaves the key refused") {
+    val time  = new Time
+    val login = throttle(limits.copy(pair = 1), time)
+    val late  = new Held(login, "ann@example.com", matched = false)
+    time.advance(limits.window)
+    fails(login, "ann@example.com", times = 1)
+    late.ends()
+    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
+  }
+
+  test("an entry is dead at the first attempt after its window, however late that attempt is") {
+    val time  = new Time
+    val login = throttle(time = time)
+    fails(login, "ann@example.com", times = 3)
+    time.advance(limits.window.plusSeconds(1))
+    assertEquals(correct(login, "ann@example.com"), Result.Matched)
+    assertEquals(login.keys, keysOf("ann@example.com"))
+  }
+
+  test("a maximum of fewer than two entries is refused at construction") {
+    val refused = intercept[IllegalArgumentException](throttle(limits.copy(entries = 1)))
+    assertEquals(
+      refused.getMessage,
+      "requirement failed: the login throttling needs a maximum of 2 entries or more, and got 1: " +
+        "each attempt counts on two"
+    )
+  }
+
+  test("at the maximum the oldest entry goes and the new one is counted") {
+    val login = throttle(limits.copy(pair = 2, entries = 4))
+    List("ann@x", "bob@x", "cid@x").foreach(fails(login, _, times = 1))
+    val network = keysOf("ann@x").last
+    val pairs   = List("ann@x", "bob@x", "cid@x", "dan@x").map(keysOf(_).head)
+    assertEquals(login.keys, pairs.head :: network :: pairs.slice(1, 3))
+    fails(login, "dan@x", times = 1)
+    assertEquals(login.keys, network :: pairs.tail)
+    fails(login, "dan@x", times = 1)
+    assertEquals(correct(login, "dan@x"), Result.Limited(60))
+  }
+
+  test("an attempt at the maximum does not remove the entry of its own network") {
+    val login = throttle(limits.copy(network = 5, entries = 3))
+    List("ann@x", "bob@x", "cid@x", "dan@x", "eve@x").foreach(fails(login, _, times = 1))
+    assertEquals(correct(login, "fay@x"), Result.Limited(60))
+  }
+
+  test("an attempt at the maximum does not remove the entry of its own pair key") {
+    val login = throttle(limits.copy(pair = 2, entries = 3))
+    List("cid@x", "ann@x").foreach(fails(login, _, times = 1))
+    assertEquals(tried(login, "bob@x", matched = false, from("192.0.2.2")), Result.Rejected)
+    assertEquals(login.keys.head, keysOf("ann@x").head)
+    fails(login, "ann@x", times = 1)
+    assertEquals(correct(login, "ann@x"), Result.Limited(60))
+  }
+
+  test("the number of entries never exceeds the maximum, also when an attempt opens two") {
+    val login = throttle(limits.copy(entries = 5))
+    (1 to 40).foreach { n =>
+      val ips = from(s"192.0.2.$n")
+      assertEquals(tried(login, "ann@x", matched = false, ips), Result.Rejected)
+      assertEquals(login.keys.size, math.min(2 * n, 5))
+      assertEquals(login.keys.takeRight(2), keysOf("ann@x", ips))
+    }
+  }
+
+  test("a failed login that ends after its entries were removed at the maximum counts again") {
+    val login = throttle(limits.copy(pair = 2, entries = 2))
+    val late  = new Held(login, "ann@x", matched = false)
+    assertEquals(tried(login, "bob@x", matched = true, from("192.0.2.2")), Result.Matched)
+    late.ends()
+    assertEquals(login.keys, keysOf("ann@x"))
+    fails(login, "ann@x", times = 1)
+    assertEquals(correct(login, "ann@x"), Result.Limited(60))
+  }
+
+  test("a correct login that ends after its entries were removed at the maximum opens none") {
+    val login = throttle(limits.copy(entries = 2))
+    val late  = new Held(login, "ann@x", matched = true)
+    assertEquals(tried(login, "bob@x", matched = false, from("192.0.2.2")), Result.Rejected)
+    late.ends()
+    assertEquals(login.keys, keysOf("bob@x", from("192.0.2.2")))
+  }
+
+  private def logged(body: => Unit): List[(Level, String)] = {
+    val captured = new ConcurrentLinkedQueue[LogRecord]
+    val handler  = new Handler {
+      override def publish(record: LogRecord): Unit = { val _ = captured.add(record) }
+      override def flush(): Unit                    = ()
+      override def close(): Unit                    = ()
+    }
+    logger.addHandler(handler)
+    try body
+    finally logger.removeHandler(handler)
+    captured.asScala.toList.map(record => (record.getLevel, record.getMessage))
+  }
+
+  test("an instance writes one warning for all the entries it removes at the maximum") {
+    val login = throttle(limits.copy(network = 100, entries = 4))
+    val full  = logged(List("ann@x", "bob@x", "cid@x").foreach(fails(login, _, times = 1)))
+    assertEquals(full, Nil)
+    val removals = logged((1 to 50).foreach(n => fails(login, s"invented$n@x", times = 1)))
+    assertEquals(
+      removals,
+      List(
+        Level.WARNING ->
+          ("login throttling is at its maximum of 4 entries, so it removes the oldest ones and " +
+            "forgets the failed logins they count; limit the requests to the login in the " +
+            "reverse proxy")
+      )
+    )
+  }
+
+  test("a sweep makes room at the maximum with no warning") {
+    val time  = new Time
+    val login = throttle(limits.copy(entries = 2), time)
+    fails(login, "ann@x", times = 1)
+    time.advance(limits.window)
+    assertEquals(logged(fails(login, "bob@x", times = 1)), Nil)
+  }
+
+  test("the instance of the process has the default numbers and the monotonic time of the JVM") {
+    val threads = math.max(1, math.min(Runtime.getRuntime.availableProcessors() - 1, 8))
+    assertEquals(
+      LoginThrottle.process.limits,
+      Limits(
+        pair = 5,
+        network = 25,
+        window = Duration.ofSeconds(60),
+        inProgress = threads,
+        waiting = 16 * threads,
+        entries = 100_000
+      )
+    )
+    val before = System.nanoTime()
+    val read   = LoginThrottle.process.now()
+    val after  = System.nanoTime()
+    assert(read - before >= 0, clue((before, read)))
+    assert(after - read >= 0, clue((read, after)))
+  }
+}

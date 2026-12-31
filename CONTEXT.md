@@ -163,6 +163,12 @@ The one header in which the proxy writes the address of the client as one value,
 it fully. With no declaration eezo reads no header for the Client IP.
 _Avoid_: forwarded header, real IP header
 
+**Client network**:
+What the guard counts a client by. It is the Client IP for IPv4 and the /64 prefix of the Client IP
+for IPv6, because a usual IPv6 subscriber has a full /64 and can take a new address for each
+request.
+_Avoid_: client prefix, subnet, IP range
+
 ### Session
 
 **Session**:
@@ -262,6 +268,75 @@ What an application hands the password guard: for an email, that user's key and 
 or nothing when no such user exists. The application says where the hash is kept and stops there;
 the guard owns the verify, so the plain text never travels out to be compared.
 _Avoid_: authenticate, authenticator, user lookup
+
+**Login throttling**:
+The limit on failed logins and the bound on the logins that run at one time. An attempt that the
+password check rejects is a failure, and it counts on the Pair key and on the Network key. A
+correct login changes no count of failures. An attempt over a limit is Limited, and an attempt that
+finds no Waiting place is Busy; the two are refused before the password check. It never counts by
+the email alone, because then anyone who knows an email could lock its account.
+_Avoid_: rate limiter, lockout, login defence, brute force protection
+
+**Pair key**:
+What the login throttling counts the failures of one person by: the Client network and the email,
+trimmed and in lower case. It is kept as a digest and never as text.
+_Avoid_: account key, user key, email key
+
+**Network key**:
+What the login throttling counts the failures of a whole Client network by, whatever the email. Its
+limit is higher than the limit of the pair key, because an office can be one Client network.
+_Avoid_: IP key, client key
+
+**Window**:
+The fixed time in which the failures of one key are counted. It starts when the entry of the key
+opens, at the first admission or at the failure of a login that ends after its entry is gone, and it
+does not move. No correct login sets the failures back: they go when the window ends or when the
+entry is removed at the maximum, and the next entry of the key counts from zero in a new window.
+_Avoid_: period, ban, cool down
+
+**Throttling entry**:
+What the login throttling holds for one key: its failures, its logins in progress and the start of
+its window. The number of entries has a maximum, and at the maximum the oldest entry that belongs to
+neither key of the current attempt is removed.
+_Avoid_: record, bucket, counter
+
+**Admission**:
+The step that lets an attempt go to its password check. It takes a place on the pair key and on the
+network key, both or none, and it comes before the check, so that parallel attempts cannot pass a
+limit together.
+_Avoid_: permit, reservation
+
+**Login in progress**:
+An attempt between its admission and the end of its password check. Until it ends, its place on each
+key counts to the limit as a failure does. The number of logins in progress is bounded for the whole
+process.
+_Avoid_: active login, running login, in flight
+
+**Waiting place**:
+A place for an attempt that waits for its turn, because the maximum number of logins is in progress.
+The number of waiting places is bounded too.
+_Avoid_: queue slot, backlog
+
+**Matched**:
+The result of an admitted attempt whose password is correct. It gives back the places of the attempt
+and changes no count of failures.
+_Avoid_: accepted, authenticated, successful
+
+**Rejected**:
+The result of an admitted attempt whose password check fails. It is the only result that counts a
+failure. An attempt that is Limited or Busy is refused and not rejected, because nobody checked its
+password.
+_Avoid_: refused, denied, invalid
+
+**Limited**:
+The result of an attempt on a key that is at its limit. It carries the seconds to the end of the
+window, and it is the same for a correct password and for a wrong one, since nobody checks it.
+_Avoid_: blocked, banned, locked out
+
+**Busy**:
+The result of an attempt that finds no waiting place. It says nothing about the person who made it,
+who exceeded no limit, and it carries no time.
+_Avoid_: overloaded, limited, unavailable
 
 **CSRF token**:
 The value a form carries and an unsafe request must return, proving the submission came from a

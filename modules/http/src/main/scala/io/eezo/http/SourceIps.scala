@@ -1,5 +1,6 @@
 package io.eezo.http
 
+import java.net.Inet6Address
 import java.net.InetAddress
 
 /** Where a request comes from, as two IP addresses. A handler reads it from `request.sourceIps`.
@@ -16,7 +17,13 @@ import java.net.InetAddress
   * Do not use `client` for authorization: an IP address does not say who sends the request. The
   * guard says that.
   */
-final case class SourceIps private (peer: InetAddress, client: InetAddress)
+final case class SourceIps private (peer: InetAddress, client: InetAddress) {
+
+  private[eezo] def clientNetwork: InetAddress = client match {
+    case ipv6: Inet6Address => InetAddress.getByAddress(ipv6.getAddress.take(8).padTo(16, 0.toByte))
+    case ipv4               => ipv4
+  }
+}
 
 object SourceIps {
 
