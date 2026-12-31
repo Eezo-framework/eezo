@@ -303,7 +303,8 @@ _Avoid_: period, ban, cool down
 
 **Throttling entry**:
 What the login throttling holds for one key: its failures, its logins in progress and the start of
-its window. The number of entries has a maximum, and at the maximum the oldest entry goes.
+its window. The number of entries has a maximum, and at the maximum the oldest entry that belongs to
+neither key of the current attempt is removed.
 _Avoid_: record, bucket, counter
 
 **Admission**:
