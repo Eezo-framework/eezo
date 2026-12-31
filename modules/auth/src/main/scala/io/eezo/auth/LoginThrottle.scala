@@ -13,6 +13,12 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
 
   import LoginThrottle.{Admission, Entry, Keys, Result}
 
+  require(
+    limits.entries >= 2,
+    s"the login throttling needs a maximum of 2 entries or more, and got ${limits.entries}: " +
+      "each attempt counts on two"
+  )
+
   private val lock    = new ReentrantLock()
   private val entries = mutable.LinkedHashMap.empty[String, Entry]
   private val window  = limits.window.toNanos
@@ -42,7 +48,14 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
     finally turns.release()
   }
 
-  private def checked(keys: Keys, admission: Admission, matched: Boolean): Result = {
+  private def checked(keys: Keys, admission: Admission, matches: => Boolean): Result = {
+    val matched =
+      try matches
+      catch {
+        case broken: Throwable =>
+          locked(admission.giveBack())
+          throw broken
+      }
     settle(keys, admission, matched)
     if (matched) Result.Matched else Result.Rejected
   }
@@ -56,7 +69,7 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
   }
 
   private def settle(keys: Keys, admission: Admission, matched: Boolean): Unit = atOnce { at =>
-    admission.both.foreach(_.inProgress -= 1)
+    admission.giveBack()
     if (!matched) entriesOf(keys, at).both.foreach(_.failures += 1)
   }
 
@@ -73,7 +86,7 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
   }
 
   private def open(key: String, attempt: Keys, at: Long): Entry = {
-    if (entries.size >= limits.entries) removeOldest(attempt)
+    if (entries.size == limits.entries) removeOldest(attempt)
     val entry = new Entry(at)
     entries.update(key, entry)
     entry
@@ -117,7 +130,7 @@ private[auth] object LoginThrottle {
 
   private val log = System.getLogger("io.eezo.auth")
 
-  val process: LoginThrottle =
+  lazy val process: LoginThrottle =
     new LoginThrottle(Limits.defaults(PasswordVerifier.process.threads), () => System.nanoTime())
 
   final case class Limits(
@@ -158,6 +171,7 @@ private[auth] object LoginThrottle {
 
   private final case class Admission(pair: Entry, network: Entry) {
     def both: List[Entry] = List(pair, network)
+    def giveBack(): Unit  = both.foreach(_.inProgress -= 1)
   }
 
   private final case class Keys(pair: String, network: String)
