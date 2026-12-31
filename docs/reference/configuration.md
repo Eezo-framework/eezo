@@ -174,6 +174,10 @@ build names no class, it prints nothing and exits with code 0.
 `serve(table, dev)` is `protected final` and is the only way to start the server. An
 overridden `boot` that still wants to serve calls it.
 
+By default, other machines on the local network can reach the dev server, including the drift
+page, the reload socket and full exception messages. Set `host = Some("127.0.0.1")` to limit
+access to this machine.
+
 `host` accepts an IPv4 address, an IPv6 address or a hostname that resolves to a local
 address. If the server cannot bind to that address, startup fails.
 
