@@ -35,4 +35,9 @@ class SourceIpsVisibilitySuite extends munit.FunSuite {
     )
     assertEquals(errors, "")
   }
+
+  test("an application cannot read the Client network") {
+    val errors = compileErrors("io.eezo.http.SourceIps.loopback.clientNetwork")
+    assert(clue(errors).contains("can only be accessed from package io.eezo"), errors)
+  }
 }

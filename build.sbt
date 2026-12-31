@@ -162,7 +162,11 @@ lazy val auth = module("auth")
   // Jetty's WebSocket client is test scoped, so it does not arrive with `http`: `GuardSuite` boots
   // a server and reads a guarded handshake's refusal off the wire, the same artifact `http` and
   // `live` drive their own sockets with.
-  .settings(libraryDependencies ++= Seq(springCrypto, jettyWsClient))
+  .settings(
+    libraryDependencies ++= Seq(springCrypto, jettyWsClient),
+    Test / fork               := true,
+    Test / testForkedParallel := false
+  )
 
 // The first JSON adapter: `api.Serde` for any model, through upickle. A module of its own, and
 // outside the umbrella's dependencies, because the JSON library is the application's choice and an
