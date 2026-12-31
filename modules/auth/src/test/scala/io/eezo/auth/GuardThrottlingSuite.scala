@@ -4,8 +4,6 @@ import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch}
 
-import scala.concurrent.Await
-import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters.*
 
 import io.eezo.core.Id
@@ -310,6 +308,10 @@ class GuardThrottlingSuite extends LoginThrottleFixtures {
   }
 
   test("two guards an application builds share the counts of the process") {
+    guardsShareTheCounts()
+  }
+
+  private def guardsShareTheCounts(): Unit = {
     val ips    = newClientNetwork()
     val guards = List.fill(2)(new Site(Guard[User](find, _, clock = SignInFixtures.clock)))
     guards.head.fails("ann@example.com", times = 3, ips)
@@ -318,13 +320,7 @@ class GuardThrottlingSuite extends LoginThrottleFixtures {
   }
 
   test("the test of the shared counts passes two times in one JVM") {
-    (1 to 2).foreach { _ =>
-      val again = (new GuardThrottlingSuite)
-        .munitTests()
-        .filter(_.name == "two guards an application builds share the counts of the process")
-      assertEquals(again.size, 1)
-      again.foreach(test => Await.result(test.body(), 30.seconds))
-    }
+    (1 to 2).foreach(_ => guardsShareTheCounts())
   }
 
   test("failed logins of the requests GuardSuite builds share no count of the process") {
