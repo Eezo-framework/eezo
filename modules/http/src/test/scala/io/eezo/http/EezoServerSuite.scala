@@ -140,12 +140,12 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     assertEquals(HttpServer.servingLine(Some("[::1]"), 8080), "serving on http://[::1]:8080")
   }
 
-  List("normal" -> Nil, "dev" -> List("dev")).foreach { case (mode, args) =>
-    test(s"HttpApp binds only IPv4 loopback in $mode mode") {
-      val chosen = freePort()
-      val app    = new HttpApp {
+  List("production" -> Nil, "dev" -> List("dev")).foreach { case (mode, args) =>
+    test(s"HttpApp binds to the configured IPv4 loopback in $mode") {
+      val chosenPort = freePort()
+      val app        = new HttpApp {
         override def routes: RouteTable   = hello
-        override def port: Int            = chosen
+        override def port: Int            = chosenPort
         override def host: Option[String] = Some(Loopback)
         override def secret: Secret       = EezoServerSuite.this.secret
       }
@@ -153,10 +153,10 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
       runner.setDaemon(true)
       runner.start()
       try {
-        assertEquals(awaiting(chosen, "/hello").statusCode(), 200)
+        assertEquals(awaiting(chosenPort, "/hello").statusCode(), 200)
         val server        = HttpServer.current.getOrElse(fail("HttpApp has no running server"))
         val (bound, _, _) = listener(server)
-        assertEquals(bound, new InetSocketAddress(Loopback, chosen))
+        assertEquals(bound, new InetSocketAddress(Loopback, chosenPort))
       } finally {
         HttpServer.stop()
         runner.join(5000)
