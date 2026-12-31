@@ -35,15 +35,15 @@ case class Login(email: String, password: Password.Plain) derives Form
   * trusted to answer an unknown email as slowly as a wrong password, which is not a thing a
   * one-line lookup does by accident, and the plain text had to travel out to it to be compared.
   *
-  * The login it carries is unthrottled, and deliberately: every attempt that decodes, right or
-  * wrong, known email or not, costs one bcrypt at [[Password]]'s shipped strength. The process runs
-  * at most eight of them at one time, and fewer on a machine with fewer than nine processors,
-  * unless the variable `EEZO_LOGIN_CONCURRENCY` gives another number; the others wait for their
-  * turn, with no limit on how many wait. A flood of guesses therefore leaves the other routes
-  * responsive, and an honest sign in waits behind it. A body that will not decode, an empty
-  * password or one past the 72 bytes bcrypt reads, never gets that far. Refusing an address after
-  * so many tries is the reverse proxy's job, where the addresses and the rest of the application's
-  * traffic already are, and not something a guard can do honestly from inside one process.
+  * The login it carries is limited. A wrong password, or an email that no user has, gets a 422.
+  * After too many of these for one email from one Client network, the next attempts for that email
+  * from there get a 429 with `Retry-After` until the window ends, also with the correct password.
+  * After too many from one Client network in total, the same occurs for each email from there. When
+  * too many logins wait for their turn, the next attempt gets a 503. All these responses are the
+  * login page. A body that does not decode, such as an empty password or one past the 72 bytes
+  * bcrypt reads, gets a 422 too, but it costs no bcrypt and does not count. The `EEZO_LOGIN_*`
+  * variables set the limits for the whole process, and `docs/explanation/guards-and-ownership.md`
+  * explains them.
   *
   * One guard per user model. `required`, `only` and `except` are how it becomes a [[Guarded]], and
   * every declaration it makes carries [[carries]], the same three route instances, so an

@@ -172,11 +172,156 @@ strength 12. It's an opaque type, so a `String` read from a row becomes one thro
 no third door. `Password.Plain` is the text as typed, alive until it's hashed or verified, with
 a `toString` that prints stars so it can't reach a log by interpolation.
 
-A login attempt costs one bcrypt whether the email exists or not. On a miss, the guard verifies
-against a dummy hash and answers false whatever the result, so the clock can't say which emails
-have accounts. What the guard doesn't do is throttle. Refusing an address after so many tries
-belongs at the reverse proxy, where the addresses and the rest of the traffic already are, and
-a counter inside one process would be a promise it can't keep across two.
+A login attempt that gets to the password check costs one bcrypt whether the email exists or not.
+On a miss, the guard verifies against a dummy hash and answers false whatever the result, so the
+clock can't say which emails have accounts. How many attempts get there is the subject of the next
+section.
+
+## Login throttling
+
+The guard limits its login. It counts the failed logins, and it bounds the logins that run at one
+time. This is on by default. The counts are in the memory of the process, and all the guards of the
+process share them. The numbers on this page are the defaults, and
+[the reference](../reference/configuration.md#the-login-throttling) has the variables that change
+them.
+
+### Three attackers
+
+- **Guessing on one account.** The attacker tries many passwords for one email. From one Client
+  network, eezo stops the guesses at 5 failed logins in one window. From many Client networks, eezo
+  only slows them, and the rest is the work of the reverse proxy and of a strong password.
+- **Credential stuffing.** The attacker has a list of emails and passwords from another site, and
+  tries each pair one time. From one Client network, eezo stops the attempts at 25 failed logins in
+  one window. From many Client networks, eezo only slows them, and the rest is the work of the
+  reverse proxy.
+- **CPU exhaustion.** The attacker sends many logins, because each one costs a bcrypt. From one
+  Client network, the failed logins stop at the same limits, and an attempt over a limit costs no
+  bcrypt. From many Client networks, eezo only slows the attack: the queue bounds how many bcrypts
+  run at one time, but it can stay full. The rest is the work of the reverse proxy.
+
+"Stops" means the written limit in each window and no more. The [accepted limits](#accepted-limits)
+say what stays possible.
+
+### The two keys
+
+A failed login counts on two keys:
+
+- The **pair key** is the Client network together with the email, trimmed and in lower case. Its
+  limit is 5.
+- The **network key** is the Client network alone, whatever the email. Its limit is 25. It is
+  higher because an office can be one Client network.
+
+The Client network is the Client IP for IPv4. For IPv6 it is the /64 prefix of the Client IP,
+because a usual subscriber has a full /64 and can take a new address for each request.
+
+The Client IP is the Peer IP, the address of the other end of the connection, until you name the
+header in which your proxy writes the address of the client. The variable
+[`EEZO_CLIENT_IP_HEADER`](../reference/configuration.md#environment) names it. Behind a proxy that
+you do not declare in this way, all users have the IP address of the proxy and are one Client
+network. eezo trusts the header fully. The application must be reachable only from the proxy, and
+the proxy must replace a value that the client sent. If not, each client chooses its own Client IP
+and passes the limit.
+
+No key is the email alone. With such a key, anyone who knows your email could close your login from
+any place in the world.
+
+Only failures count. A failure is an attempt that the password check rejects, for a wrong password
+or for an email with no account. A correct sign in neither adds nor removes a count, so an attacker
+cannot use an account of his own to set the counts back to zero. A body that does not decode, such
+as an empty password, runs no bcrypt and counts nothing.
+
+The window is fixed at 60 seconds by default. It starts at the first attempt of the key that goes
+to the password check, and later attempts do not move it. When it ends, the key starts again from
+zero.
+
+### The queue
+
+A bounded number of logins is in progress at one time: the processors less one, at least 1 and at
+most 8. The next attempts wait for their turn, and the number of waiting places is bounded too, 16
+for each login in progress. An attempt that finds no waiting place is busy. For example, a machine
+with one processor has one login in progress and 16 waiting places. If 30 people sign in at the
+same moment with the correct password, 17 get in and 13 get the busy response.
+
+An attempt on a key at its limit is limited immediately and takes no waiting place. Each other
+attempt needs an admission when its turn comes, before the credentials lookup and the bcrypt. The
+admission examines the two keys again and takes a place on each. That place counts to the limit
+until the password check ends, so parallel attempts cannot pass a limit together.
+
+### The two responses
+
+A failed login gets a 422 with the login page. An attempt that eezo refuses before the password
+check gets one of two other responses:
+
+- **Limited is a 429** with the login page and `Retry-After`, the seconds to the end of the window.
+  It is the same for a correct password, because eezo does no credentials lookup and no bcrypt. So
+  the response does not tell an attacker that a guess was correct.
+- **Busy is a 503** with the login page and no `Retry-After`. It says nothing about the person, who
+  exceeded no limit and can try again after some seconds.
+
+### When someone else closes your login
+
+An administrator and a hostile colleague are behind the same NAT, so they are one Client network.
+At the start of each window the colleague sends 5 wrong passwords for the administrator's email.
+The administrator then gets the 429, also with the correct password. This is what helps and what
+does not:
+
+- **A different network lets you in immediately**, but not behind an undeclared proxy, as the last
+  point says. From a phone connection the administrator has a different Client network, and the
+  colleague closed the login for one Client network only.
+- **An open session stays open.** The limit is only on the `POST` of the login, so a person who is
+  signed in continues to work.
+- **A restart is not a remedy.** It sets the counts to zero, but the colleague sends 5 wrong
+  passwords again.
+- **Behind an undeclared proxy a different network does not help**, because all clients are one
+  Client network. The remedy is `EEZO_CLIENT_IP_HEADER`, under the conditions of
+  [the two keys](#the-two-keys). If no header can be declared, the remedy is
+  `EEZO_LOGIN_THROTTLING=off`. Its price is a login with no limit on failed logins. It turns off
+  the counts and the 429, and only the queue and the 503 stay.
+
+There is no unlock operation. The login opens again when the window ends.
+
+### Accepted limits
+
+eezo accepts these limits of the login throttling. The numbers are correct for the defaults only.
+
+- **A person in your Client network can close your login.** A colleague sends 5 wrong passwords for
+  your email, and your correct password does not get in until the window ends.
+- **Behind an undeclared proxy, anyone can close the login for all users.** All users are one
+  Client network, so 25 failed logins from one person are sufficient.
+- **Guessing from many networks on one account is not stopped.** Each new Client network gives the
+  attacker 5 more guesses in each window. A strong password and the reverse proxy are the answer.
+- **Slow guessing from one Client network stays possible.** An attacker who continues for a full
+  day gets 7,200 guesses on one account, or 36,000 pairs of an email and a password.
+- **The counts belong to one process.** With three instances an attacker can get three times the
+  limit, and a restart or a deploy sets the counts to zero.
+- **An attacker with many Client networks can keep the waiting places full.** Honest users then get
+  the 503 while the attack continues. The other routes continue to answer, because the number of
+  logins in progress is bounded.
+- **The number of entries that hold the counts has a maximum**, `EEZO_LOGIN_ENTRIES`. An attacker
+  who gets to it with many Client networks and emails removes the oldest entries, and their keys
+  start again from zero.
+- **The honest users of one NAT share the network key.** On a campus, 25 typing errors in one
+  minute close the login for all its people. Such an application can need a higher
+  `EEZO_LOGIN_NETWORK_ATTEMPTS`.
+- **An IPv6 prefix larger than a /64 is many Client networks.** An attacker with a /48 has 65,536
+  of them.
+- **Some forms of one email are different pair keys.** eezo does not join dots or a `+tag`. If your
+  credentials lookup finds one account for `ada@example.com` and `ada+1@example.com`, each form
+  gives 5 more guesses, up to the limit of the network key.
+- **A correct sign in costs a bcrypt and counts nothing.** An attacker with an account of his own
+  can repeat his sign in, and only the queue bounds the cost.
+- **The log line has no email.** When a key gets to its limit, the log names the Client network. An
+  operator sees where the failed logins come from, and not which account they are for.
+- **In development all requests are one Client network**, your own machine. Your errors on one page
+  count together with the ones of a script that you run.
+
+### The logins of a suite
+
+The failed logins of a suite are counted too. They come from loopback, unless the suite gives a
+request another address with `SourceIps.direct`. So they are one Client network, and the limits are
+5 failed logins for one email and 25 in total in 60 seconds. After that the suite sees a 429 where
+it expects a 422 or a redirect. The suite of an application does not test the throttling, which is
+the work of eezo's own suites, and eezo gives no way to turn it off in a test.
 
 ## What doesn't exist: roles
 

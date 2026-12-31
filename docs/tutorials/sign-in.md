@@ -286,10 +286,11 @@ header(
 A sign in lasts fourteen days from the moment it was made, however active the user is. The
 guard's `lifetime` parameter changes that.
 
-The login page answers every attempt, and each attempt costs one bcrypt, about a quarter of a
-second, whether the password is right or wrong. That equal cost is what keeps the response time
-from saying which emails have accounts. It also means there's no rate limit in the application;
-put one on `POST /login` at your reverse proxy or your platform before strangers can reach it.
+The login is limited. Five wrong passwords for one email close the login for that email from your
+network until the window of one minute ends, also for the correct password and also in development.
+[Guards and ownership](../explanation/guards-and-ownership.md#login-throttling) explains why. A
+deploy behind a proxy, such as the one of Fly, needs one variable for this limit, and
+[the production notes](../how-to/add-authentication.md#production-notes) name it.
 
 ## Where to go next
 
