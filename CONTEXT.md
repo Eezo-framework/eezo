@@ -138,6 +138,24 @@ element beside it; the title is lifted out and handed to the layout, which build
 around the rest. A route that returns a whole document steps outside it.
 _Avoid_: template, shell, envelope, wrapper, master page
 
+### Request
+
+**Source IPs**:
+Where a request comes from, as two IP addresses: the Peer IP and the Client IP. A request built by
+hand has the loopback address for both.
+_Avoid_: remote address, remote IP, real IP
+
+**Peer IP**:
+The IP address of the other end of the connection. It is a fact, and no header changes it. Behind a
+proxy it is the IP address of the proxy.
+_Avoid_: remote address, remote IP, real IP
+
+**Client IP**:
+The IP address that eezo takes as the client's. It is always the Peer IP, because eezo reads no
+header for it, so behind a proxy it is the same for all users. It is not for authorization: who is
+behind a request is the Current user.
+_Avoid_: remote address, remote IP, real IP
+
 ### Session
 
 **Session**:

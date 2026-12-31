@@ -57,6 +57,10 @@ object FromPath {
   * socket upgrade, and never from a header, a query or path parameter, or a frame, all of which a
   * client chooses. Nobody is `None`, which is what every request in an application with no way of
   * signing in carries, and what a request built by hand carries until something names it.
+  *
+  * `sourceIps` is where the request comes from: the IP address of the other end of the connection,
+  * and the one eezo takes as the client's. Behind a proxy both are the IP address of the proxy. Do
+  * not use the client's for authorization. A request built by hand has [[SourceIps.loopback]].
   */
 final case class Request(
     method: Method,
@@ -67,7 +71,8 @@ final case class Request(
     pathParams: Map[String, String],
     session: Session = Session.empty,
     secure: Boolean = false,
-    currentUser: Option[String] = None
+    currentUser: Option[String] = None,
+    sourceIps: SourceIps = SourceIps.loopback
 ) {
 
   /** A header, case insensitively, first value wins. */
