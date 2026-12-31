@@ -36,16 +36,21 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
       )
     )
 
+  private def listener(
+      server: HttpServer
+  ): (bound: InetSocketAddress, host: Option[String], port: Int) = {
+    val connector = server.jetty.getConnectors.head.asInstanceOf[ServerConnector]
+    val channel   = connector.getTransport.asInstanceOf[ServerSocketChannel]
+    val bound     = channel.getLocalAddress.asInstanceOf[InetSocketAddress]
+    (bound = bound, host = Option(connector.getHost), port = server.port)
+  }
+
   private def withBoundAddress(config: HttpConfig)(
       use: ((bound: InetSocketAddress, host: Option[String], port: Int)) => Unit
   ): Unit = {
     val server = HttpServer.start(0, hello, config)
-    try {
-      val connector = server.jetty.getConnectors.head.asInstanceOf[ServerConnector]
-      val channel   = connector.getTransport.asInstanceOf[ServerSocketChannel]
-      val bound     = channel.getLocalAddress.asInstanceOf[InetSocketAddress]
-      use((bound = bound, host = Option(connector.getHost), port = server.port))
-    } finally server.stop()
+    try use(listener(server))
+    finally server.stop()
   }
 
   private def assertReachable(bound: InetSocketAddress, port: Int, target: String): Unit = {
@@ -104,6 +109,30 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     )
     assertEquals(HttpServer.servingLine(Some("::1"), 8080), "serving on http://[::1]:8080")
     assertEquals(HttpServer.servingLine(Some("[::1]"), 8080), "serving on http://[::1]:8080")
+  }
+
+  List("normal" -> Nil, "dev" -> List("dev")).foreach { case (mode, args) =>
+    test(s"HttpApp binds only IPv4 loopback in $mode mode") {
+      val chosen = freePort()
+      val app    = new HttpApp {
+        override def routes: RouteTable   = hello
+        override def port: Int            = chosen
+        override def host: Option[String] = Some(Loopback)
+        override def secret: Secret       = EezoServerSuite.this.secret
+      }
+      val runner = new Thread(() => { val _ = app.run(args) }, "eezo-host-run")
+      runner.setDaemon(true)
+      runner.start()
+      try {
+        assertEquals(awaiting(chosen, "/hello").statusCode(), 200)
+        val server        = HttpServer.current.getOrElse(fail("HttpApp has no running server"))
+        val (bound, _, _) = listener(server)
+        assertEquals(bound, new InetSocketAddress(Loopback, chosen))
+      } finally {
+        HttpServer.stop()
+        runner.join(5000)
+      }
+    }
   }
 
   test("a malformed IPv6 literal fails startup without a wildcard fallback") {

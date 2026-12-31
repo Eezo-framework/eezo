@@ -331,15 +331,6 @@ class HttpAppSuite extends munit.FunSuite {
     assertEquals(app.layout, Layout.plain)
   }
 
-  test("HttpApp propagates the host override in normal and dev mode") {
-    val app = new Recording {
-      override def host: Option[String] = Some("127.0.0.1")
-      override def secret: Secret       = HttpConfig.DefaultSecret
-    }
-    assertEquals(app.httpConfig(dev = false).host, app.host)
-    assertEquals(app.httpConfig(dev = true).host, app.host)
-  }
-
   test("the asset route is a framework route, so every way of serving carries it") {
     assertEquals(new Recording().framework.map(_.describe), Seq("GET /assets/*file"))
   }

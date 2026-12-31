@@ -124,6 +124,8 @@ private[eezo] object HttpServer {
     */
   @volatile private var running: Option[HttpServer] = None
 
+  private[http] def current: Option[HttpServer] = running
+
   private[http] def servingLine(host: Option[String], port: Int): String = {
     val address = host.getOrElse("localhost")
     val name    = if (address.contains(":") && !address.startsWith("[")) s"[$address]" else address

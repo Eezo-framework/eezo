@@ -89,17 +89,18 @@ trait HttpApp extends ConfigApp {
     * until it stops. `dev` turns the listing and the reload client on.
     */
   protected final def serve(table: RouteTable, dev: Boolean = false): Unit =
-    HttpServer.run(port, table ++ RouteTable(frameworkRoutes), httpConfig(dev))
-
-  private[http] final def httpConfig(dev: Boolean): HttpConfig =
-    HttpConfig(
-      maxBodySize,
-      dev,
-      problems,
-      secret,
-      layout,
-      markers = dev && DevMarkers.enabled,
-      host = host
+    HttpServer.run(
+      port,
+      table ++ RouteTable(frameworkRoutes),
+      HttpConfig(
+        maxBodySize,
+        dev,
+        problems,
+        secret,
+        layout,
+        markers = dev && DevMarkers.enabled,
+        host = host
+      )
     )
 
   /** What `dev` serves. The umbrella overrides it to run the drift check first and serve the drift
