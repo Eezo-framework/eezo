@@ -38,7 +38,7 @@ private[auth] object LoginVariables {
     val network     = number(env, NetworkAttempts, defaults.network)
     val window      = number(env, Window, defaults.window.toSeconds.toInt)
     val waiting     = number(env, Waiting, defaults.waiting)
-    val entries     = number(env, Entries, defaults.entries)
+    val entries     = number(env, Entries, defaults.entries, minimum = 2)
     val compared    = compare(network, concurrency)
     val checks      =
       List(throttling, attempts, network, window, concurrency, waiting, entries, compared)
@@ -68,14 +68,19 @@ private[auth] object LoginVariables {
   private def number(
       env: Map[String, String],
       name: String,
-      default: Int
+      default: Int,
+      minimum: Int = 1
   ): Either[String, Int] =
-    env.get(name).fold(Right(default))(whole(name, _))
+    env.get(name).fold(Right(default))(whole(name, _, minimum))
 
-  private def whole(name: String, text: String): Either[String, Int] =
+  private def whole(name: String, text: String, minimum: Int): Either[String, Int] = {
+    def tooSmall = refusal(name, text, s"a whole number of $minimum or more")
     if (text.matches("0*[1-9][0-9]*"))
-      text.toIntOption.toRight(refusal(name, text, s"${Int.MaxValue} or less"))
-    else Left(refusal(name, text, "a whole number of 1 or more"))
+      text.toIntOption
+        .toRight(refusal(name, text, s"${Int.MaxValue} or less"))
+        .filterOrElse(_ >= minimum, tooSmall)
+    else Left(tooSmall)
+  }
 
   private def compare(
       network: Either[String, Int],

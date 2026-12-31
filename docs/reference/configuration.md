@@ -20,7 +20,7 @@ override the entry traits offer, with their defaults. The types are in [the API]
 | `EEZO_LOGIN_WINDOW` | boot, with `eezo-auth` | 60 | seconds |
 | `EEZO_LOGIN_CONCURRENCY` | boot, with `eezo-auth` | the processors less one, at least 1 and at most 8 | logins in progress at one time, and the threads that check passwords |
 | `EEZO_LOGIN_WAITING` | boot, with `eezo-auth` | 16 times `EEZO_LOGIN_CONCURRENCY` | logins that wait for their turn |
-| `EEZO_LOGIN_ENTRIES` | boot, with `eezo-auth` | 100000 | entries that hold the counts, two for each email and Client network at most |
+| `EEZO_LOGIN_ENTRIES` | boot, with `eezo-auth` | 100000 | entries that hold the counts, two for each email and Client network at most; the minimum is 2 |
 
 The `EEZO_DB_*` variables always win. When all three are unset and `DATABASE_URL` is set, it's
 parsed into them. The rules of that parse:
@@ -56,7 +56,8 @@ It builds no `Database` and writes no stack trace.
 
 | when | line |
 |---|---|
-| a number is not digits only, or is 0 | `[eezo] <VAR> is "<value>": it must be a whole number of 1 or more` |
+| a number other than `EEZO_LOGIN_ENTRIES` is not digits only, or is 0 | `[eezo] <VAR> is "<value>": it must be a whole number of 1 or more` |
+| `EEZO_LOGIN_ENTRIES` is not digits only, or is less than 2 | `[eezo] EEZO_LOGIN_ENTRIES is "<value>": it must be a whole number of 2 or more` |
 | a number is too large | `[eezo] <VAR> is "<value>": it must be 2147483647 or less` |
 | the switch has another value | `[eezo] EEZO_LOGIN_THROTTLING is "<value>": it must be on or off` |
 | the limit of a Client network is not greater than the logins in progress | `[eezo] EEZO_LOGIN_NETWORK_ATTEMPTS (4) must be greater than EEZO_LOGIN_CONCURRENCY (8)` |

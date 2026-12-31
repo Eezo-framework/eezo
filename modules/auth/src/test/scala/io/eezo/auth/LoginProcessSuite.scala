@@ -76,6 +76,37 @@ class LoginProcessSuite extends munit.FunSuite {
     )
   }
 
+  test("a process with 1 entry ends with exit code 1, its line and no stack trace, on or off") {
+    List("on", "off").foreach { switch =>
+      assertEquals(
+        launched()("EEZO_LOGIN_THROTTLING" -> switch, "EEZO_LOGIN_ENTRIES" -> "1"),
+        Ended(
+          code = 1,
+          out = Nil,
+          err = List("""[eezo] EEZO_LOGIN_ENTRIES is "1": it must be a whole number of 2 or more""")
+        ),
+        clue(switch)
+      )
+    }
+  }
+
+  test("a process with 2 entries builds its login throttling, on or off") {
+    List("on", "off").foreach { switch =>
+      val ended = launched()(
+        "EEZO_LOGIN_THROTTLING"  -> switch,
+        "EEZO_LOGIN_CONCURRENCY" -> "1",
+        "EEZO_LOGIN_ENTRIES"     -> "2"
+      )
+      assertEquals(ended.code, 0, clue(ended))
+      assertEquals(
+        ended.out.filterNot(_.startsWith("[eezo] ")),
+        List("network 25, in progress 1, waiting 16, threads 1"),
+        clue(ended)
+      )
+      assert(!ended.err.exists(_.contains("Exception")), clue(ended))
+    }
+  }
+
   test("routes lists the login of a guard in a process with a wrong value") {
     val listed = launched("routes")("EEZO_LOGIN_WINDOW" -> "-1")
     assertEquals(listed.code, 0, clue(listed))

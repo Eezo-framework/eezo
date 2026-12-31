@@ -24,6 +24,8 @@ class LoginVariablesSuite extends munit.FunSuite {
     "EEZO_LOGIN_ENTRIES"
   )
 
+  private def minimum(name: String): Int = if (name == "EEZO_LOGIN_ENTRIES") 2 else 1
+
   private def read(variables: (String, String)*): Either[List[String], LoginVariables] =
     LoginVariables.read(variables.toMap, cores = 1)
 
@@ -57,22 +59,37 @@ class LoginVariablesSuite extends munit.FunSuite {
     )
   }
 
-  test("a value that is not a whole number of 1 or more is refused, for each number") {
+  test("a value that is not a whole number of its minimum or more is refused, for each number") {
     val wrong = List("2OO", "0", "000", "-1", "-99999999999", "1.5", "+5", " 5", "5 ", "", "٥")
     for {
       name  <- numbers
       value <- wrong
     } assertEquals(
       read(name -> value),
-      Left(List(s"""$name is "$value": it must be a whole number of 1 or more"""))
+      Left(List(s"""$name is "$value": it must be a whole number of ${minimum(name)} or more"""))
     )
   }
 
   test("1 and a number with zeros in front are accepted, for each number no other rule refuses") {
-    numbers.filterNot(_ == "EEZO_LOGIN_NETWORK_ATTEMPTS").foreach { name =>
+    val refused = Set("EEZO_LOGIN_NETWORK_ATTEMPTS", "EEZO_LOGIN_ENTRIES")
+    numbers.filterNot(refused).foreach { name =>
       assert(read(name -> "1").isRight, clue(name))
     }
     assertEquals(limits("EEZO_LOGIN_ATTEMPTS" -> "00000000000010"), Right(defaults.copy(pair = 10)))
+  }
+
+  test("the entries are 2 or more with the switch at on and at off, as one attempt counts on two") {
+    List("on" -> true, "off" -> false).foreach { case (switch, counting) =>
+      def entries(value: String) =
+        read("EEZO_LOGIN_THROTTLING" -> switch, "EEZO_LOGIN_ENTRIES" -> value)
+      List("1", "01").foreach { value =>
+        assertEquals(
+          entries(value),
+          Left(List(s"""EEZO_LOGIN_ENTRIES is "$value": it must be a whole number of 2 or more"""))
+        )
+      }
+      assertEquals(entries("2"), Right(LoginVariables(counting, defaults.copy(entries = 2))))
+    }
   }
 
   test("the maximum of a number is 2147483647, and the next one is refused with the maximum") {
@@ -142,7 +159,9 @@ class LoginVariablesSuite extends munit.FunSuite {
       read(wrong*),
       Left(
         """EEZO_LOGIN_THROTTLING is "x": it must be on or off""" ::
-          numbers.map(name => s"""$name is "x": it must be a whole number of 1 or more""")
+          numbers.map { name =>
+            s"""$name is "x": it must be a whole number of ${minimum(name)} or more"""
+          }
       )
     )
     assertEquals(
@@ -153,7 +172,7 @@ class LoginVariablesSuite extends munit.FunSuite {
       read("EEZO_LOGIN_ENTRIES" -> "x", "EEZO_LOGIN_NETWORK_ATTEMPTS" -> "1"),
       Left(
         List(
-          """EEZO_LOGIN_ENTRIES is "x": it must be a whole number of 1 or more""",
+          """EEZO_LOGIN_ENTRIES is "x": it must be a whole number of 2 or more""",
           comparison(1, 1)
         )
       )
