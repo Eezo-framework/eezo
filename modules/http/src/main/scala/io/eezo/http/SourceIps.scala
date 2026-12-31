@@ -7,9 +7,10 @@ import java.net.InetAddress
   * `peer` is the IP address of the other end of the connection. No header changes it. Behind a
   * proxy it is the IP address of the proxy.
   *
-  * `client` is the IP address that eezo takes as the client's. It is always equal to `peer`, so
-  * behind a proxy it is the same for all users. Do not use it for authorization: an IP address does
-  * not say who sends the request. The guard says that.
+  * `client` is the IP address that eezo takes as the client's. In a request that the server builds,
+  * and in a value from [[SourceIps.direct]], it is equal to `peer`, so behind a proxy it is the
+  * same for all users. Do not use it for authorization: an IP address does not say who sends the
+  * request. The guard says that.
   */
 final case class SourceIps private (peer: InetAddress, client: InetAddress)
 
