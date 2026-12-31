@@ -63,7 +63,8 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
 
   test("the default listener binds all interfaces") {
     assertEquals(HttpConfig().host, None)
-    withBoundAddress(HttpConfig()) { case (bound, host, port) =>
+    serving(hello) { (server, port) =>
+      val (bound, host, _) = listener(server)
       assertEquals(host, None)
       assert(bound.getAddress.isAnyLocalAddress)
       assertReachable(bound, port, target = "127.0.0.1")
@@ -71,7 +72,8 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
   }
 
   test("dev also binds all interfaces by default") {
-    withBoundAddress(HttpConfig(dev = true)) { case (bound, host, port) =>
+    serving(hello, dev = true) { (server, port) =>
+      val (bound, host, _) = listener(server)
       assertEquals(host, None)
       assert(bound.getAddress.isAnyLocalAddress)
       assertReachable(bound, port, target = "127.0.0.1")
