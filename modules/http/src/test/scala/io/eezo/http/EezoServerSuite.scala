@@ -96,6 +96,16 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
+  test("the dev serving line brackets IPv6 addresses exactly once") {
+    assertEquals(HttpServer.servingLine(None, 8080), "serving on http://localhost:8080")
+    assertEquals(
+      HttpServer.servingLine(Some("127.0.0.1"), 9000),
+      "serving on http://127.0.0.1:9000"
+    )
+    assertEquals(HttpServer.servingLine(Some("::1"), 8080), "serving on http://[::1]:8080")
+    assertEquals(HttpServer.servingLine(Some("[::1]"), 8080), "serving on http://[::1]:8080")
+  }
+
   test("a malformed IPv6 literal fails startup without a wildcard fallback") {
     intercept[java.io.IOException] {
       HttpServer.start(0, hello, HttpConfig(host = Some("[::invalid]"))).stop()

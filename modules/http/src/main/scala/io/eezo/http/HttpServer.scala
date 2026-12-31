@@ -124,6 +124,12 @@ private[eezo] object HttpServer {
     */
   @volatile private var running: Option[HttpServer] = None
 
+  private[http] def servingLine(host: Option[String], port: Int): String = {
+    val address = host.getOrElse("localhost")
+    val name    = if (address.contains(":") && !address.startsWith("[")) s"[$address]" else address
+    s"serving on http://$name:$port"
+  }
+
   /** The health endpoint, answered by the framework on every eezo server, dev and production alike.
     * Deliberately the cheapest possible truth (the server is accepting and answering requests),
     * because a deploy platform's checker and `eezo deploy`'s post-deploy poll both ask it every few
@@ -165,11 +171,7 @@ private[eezo] object HttpServer {
       server.jetty.start()
       // The dev console's last boot line, after the bind so that it is never printed for a port
       // that was taken. `println` like the listing: this is the developer's console, not the log.
-      if (config.dev) {
-        val host = config.host.getOrElse("localhost")
-        val name = if (host.contains(":") && !host.startsWith("[")) s"[$host]" else host
-        println(s"serving on http://$name:${server.port}")
-      }
+      if (config.dev) println(servingLine(config.host, server.port))
       server.jetty.join()
     } finally {
       running = None
