@@ -264,6 +264,20 @@ class LiveServerSuite extends munit.FunSuite with LiveServerFixtures {
     )
   }
 
+  test("X-Forwarded-Host is not read: the origin of the server comes from Host alone") {
+    val rewritten = Seq("Host" -> "upstream:9000", "X-Forwarded-Host" -> "app.example")
+    assertEquals(
+      Origins.served(upgrade(false, rewritten*)): Option[String],
+      Some("http://upstream:9000")
+    )
+    assert(
+      !Origins.admits(upgrade(false, ("Origin" -> "http://app.example") +: rewritten*), Set.empty)
+    )
+    assert(
+      Origins.admits(upgrade(false, ("Origin" -> "http://upstream:9000") +: rewritten*), Set.empty)
+    )
+  }
+
   test("an origin the application lists joins whatever the Host; anything else is still refused") {
     serving(RouteTable(counterPage ++ Live.routes(Set("https://app.example")))) { rig =>
       val pageId = rig.mountedPageId()

@@ -6,6 +6,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 import org.eclipse.jetty.websocket.api.Session as ClientSession
+import org.eclipse.jetty.websocket.client.ClientUpgradeRequest
 import org.eclipse.jetty.websocket.client.WebSocketClient
 
 object SourceIpsOnTheWire {
@@ -21,7 +22,12 @@ abstract class SourceIpsOnTheWire(override protected val Loopback: String)
 
   private val forged = Seq("X-Forwarded-For" -> "192.0.2.1", "Fly-Client-IP" -> "192.0.2.2")
 
-  private def seenBy(headers: Seq[(String, String)]): SourceIps = {
+  private val declared = Some("Fly-Client-IP")
+
+  private def seenByEach(
+      requests: Seq[Seq[(String, String)]],
+      clientIpHeader: Option[String]
+  ): Seq[SourceIps] = {
     val seen  = new LinkedBlockingQueue[SourceIps]()
     val route = Route.Http(
       Method.GET,
@@ -31,11 +37,18 @@ abstract class SourceIpsOnTheWire(override protected val Loopback: String)
         Response.status(204)
       }
     )
-    serving(RouteTable(Seq(route))) { (_, port) =>
-      assertEquals(send(port, "GET", "/whence", None, headers).statusCode(), 204)
+    val answers = Seq.newBuilder[SourceIps]
+    serving(RouteTable(Seq(route)), clientIpHeader = clientIpHeader) { (_, port) =>
+      requests.foreach { headers =>
+        assertEquals(send(port, "GET", "/whence", None, headers).statusCode(), 204, clue(headers))
+        answers += Option(seen.poll()).getOrElse(fail("the handler never ran"))
+      }
     }
-    Option(seen.poll()).getOrElse(fail("the handler never ran"))
+    answers.result()
   }
+
+  private def seenBy(headers: Seq[(String, String)]): SourceIps =
+    seenByEach(Seq(headers), clientIpHeader = None).head
 
   test("a handler reads the address of its connection as the peer and as the client") {
     assertEquals(seenBy(Nil), SourceIps.direct(connectedFrom))
@@ -45,7 +58,10 @@ abstract class SourceIpsOnTheWire(override protected val Loopback: String)
     assertEquals(seenBy(forged), SourceIps.direct(connectedFrom))
   }
 
-  test("a WebSocket endpoint reads the address of its connection as the peer and as the client") {
+  private def seenByEndpoint(
+      headers: Seq[(String, String)],
+      clientIpHeader: Option[String] = None
+  ): SourceIps = {
     val seen  = new LinkedBlockingQueue[SourceIps]()
     val route = Route.Ws(
       PathPattern.parse("/live"),
@@ -54,19 +70,57 @@ abstract class SourceIpsOnTheWire(override protected val Loopback: String)
         new WsListener {}
       }
     )
-    serving(RouteTable(Seq(route))) { (_, port) =>
+    serving(RouteTable(Seq(route)), clientIpHeader = clientIpHeader) { (_, port) =>
       val sockets = new WebSocketClient()
       sockets.start()
       try {
-        val listener = new ClientSession.Listener.AbstractAutoDemanding {}
+        val upgrade = new ClientUpgradeRequest(URI.create(s"ws://$Loopback:$port/live"))
+        headers.foreach(upgrade.setHeader(_, _))
         sockets
-          .connect(listener, URI.create(s"ws://$Loopback:$port/live"))
+          .connect(new ClientSession.Listener.AbstractAutoDemanding {}, upgrade)
           .get(10, TimeUnit.SECONDS)
           .close()
       } finally sockets.stop()
     }
-    val ips = Option(seen.poll()).getOrElse(fail("the endpoint was never built"))
-    assertEquals(ips, SourceIps.direct(connectedFrom))
+    Option(seen.poll()).getOrElse(fail("the endpoint was never built"))
+  }
+
+  test("a WebSocket endpoint reads the address of its connection as the peer and as the client") {
+    assertEquals(seenByEndpoint(Nil), SourceIps.direct(connectedFrom))
+  }
+
+  test("a handler reads the literal in the declared header as the client") {
+    val literals = Seq("198.51.100.4", "2001:db8::1")
+    assertEquals(
+      seenByEach(literals.map(literal => Seq("Fly-Client-IP" -> literal)), declared),
+      literals.map(each => SourceIps.behindProxy(connectedFrom, InetAddress.ofLiteral(each)))
+    )
+  }
+
+  test("a WebSocket endpoint reads the literal in the declared header as the client") {
+    for (literal <- Seq("198.51.100.4", "2001:db8::1"))
+      assertEquals(
+        seenByEndpoint(Seq("Fly-Client-IP" -> literal), declared),
+        SourceIps.behindProxy(connectedFrom, InetAddress.ofLiteral(literal)),
+        clue(literal)
+      )
+  }
+
+  test("a request with no single literal in the declared header is served, as from its peer") {
+    val fallbacks = Seq(
+      Nil,
+      Seq("Fly-Client-IP" -> "unknown"),
+      Seq("Fly-Client-IP" -> ""),
+      Seq("Fly-Client-IP" -> "localhost"),
+      Seq("Fly-Client-IP" -> "192.0.2.1:80"),
+      Seq("Fly-Client-IP" -> "192.0.2.1, 192.0.2.2"),
+      Seq("Fly-Client-IP" -> "192.0.2.1", "Fly-Client-IP" -> "192.0.2.1"),
+      Seq("Fly-Client-IP" -> "192.0.2.1", "Fly-Client-IP" -> "192.0.2.2")
+    )
+    assertEquals(
+      seenByEach(fallbacks, declared),
+      fallbacks.map(_ => SourceIps.direct(connectedFrom))
+    )
   }
 }
 

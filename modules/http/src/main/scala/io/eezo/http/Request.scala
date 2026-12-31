@@ -59,8 +59,10 @@ object FromPath {
   * signing in carries, and what a request built by hand carries until something names it.
   *
   * `sourceIps` is where the request comes from: the IP address of the other end of the connection,
-  * and the one eezo takes as the client's. Behind a proxy both are the IP address of the proxy. Do
-  * not use the client's for authorization. A request built by hand has [[SourceIps.loopback]].
+  * and the one eezo takes as the client's. Behind a proxy the first is the IP address of the proxy,
+  * and the second is too, unless `EEZO_CLIENT_IP_HEADER` names the header in which the proxy writes
+  * the address of the client. Do not use the client's for authorization. A request built by hand
+  * has [[SourceIps.loopback]].
   */
 final case class Request(
     method: Method,
@@ -156,16 +158,6 @@ final case class Request(
 
 object Request {
 
-  /** Whether the browser used HTTPS: the connection says so, or a proxy that terminated TLS does.
-    *
-    * `X-Forwarded-Proto` is trusted for this one question and nothing else. A client that forges it
-    * only puts `Secure` on its own cookies, and cannot take it off anyone's, since a TLS connection
-    * counts whatever the header says. The answer also picks the scheme of the origin the live
-    * socket computes for itself (`io.eezo.live.Origins.served`), so a forger can flip that scheme
-    * too, but only for its own socket: a browser cannot add headers to a WebSocket upgrade, and a
-    * client that can is not a browser and carries no victim's cookie. A chain of proxies lists the
-    * schemes in order, and the first is the one the browser used.
-    */
   private[http] def isSecure(tls: Boolean, headers: Map[String, Seq[String]]): Boolean =
     tls || headerValues(headers, "X-Forwarded-Proto").headOption
       .exists(_.split(',').head.trim.equalsIgnoreCase("https"))

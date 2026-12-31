@@ -31,7 +31,11 @@ class RequestSuite extends munit.FunSuite {
     assert(Request.isSecure(false, Map("x-forwarded-proto" -> Seq("HTTPS, http", "http"))))
     assert(!Request.isSecure(false, Map("X-FORWARDED-PROTO" -> Seq("http", "https"))))
     assert(!Request.isSecure(false, Map.empty))
+  }
+
+  test("a TLS connection is secure whatever X-Forwarded-Proto says: a forger removes no Secure") {
     assert(Request.isSecure(true, Map("X-Forwarded-Proto" -> Seq("http"))))
+    assert(Request.isSecure(true, Map("X-Forwarded-Proto" -> Seq("http, https"))))
   }
 
   test("queryParam returns the first value of a repeated key") {

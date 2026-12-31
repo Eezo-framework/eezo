@@ -14,7 +14,9 @@ private[eezo] final case class HttpConfig(
     problems: PartialFunction[Throwable, Problem] = HttpConfig.DefaultProblems,
     secret: Secret = HttpConfig.DefaultSecret,
     layout: Layout = Layout.plain,
-    markers: Boolean = false
+    markers: Boolean = false,
+    clientIpHeader: Option[String] = None,
+    clientIpWarning: ClientIpWarning = ClientIpWarning.ofTheProcess
 )
 
 private[eezo] object HttpConfig {

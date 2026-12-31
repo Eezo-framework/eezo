@@ -252,22 +252,6 @@ private[eezo] object HttpServer {
     server
   }
 
-  /** What boot says about the table it is about to serve.
-    *
-    * The warnings are unconditional, because a shadowed route, a derived route a handwritten one
-    * replaced and a form page with no submit target are all worth a line in production, and the
-    * flag that would hide them is the one nobody sets there. Three lines about the same table,
-    * since one names a route that can never match, one names a route that is no longer mounted at
-    * all, and one names a page that renders and answers 405 the moment it is submitted, and a user
-    * chasing a page that is not the page they expected, or a form that will not send, needs to be
-    * told which of the three happened. The listing below is the assembled table after the
-    * replacement, so a route named in the override warning is deliberately absent from it. The
-    * listing is not unconditional: it is a development convenience, and it earns its place because
-    * a typo'd `derives Resorce` mounts nothing in silence, which makes an empty or short table the
-    * only symptom a user ever sees. It goes to stdout as plain lines rather than through the
-    * logger, the way the drift banner does: under `dev` the console is the developer's, and a
-    * `java.util.logging` record would wrap the table in a timestamp and a class name.
-    */
   private def announce(routes: RouteTable, config: HttpConfig): Unit = {
     RouteReport.warnings(routes).foreach(warning => log.log(System.Logger.Level.WARNING, warning))
     if (config.dev) println(RouteReport.listing(routes.routes))
@@ -275,6 +259,7 @@ private[eezo] object HttpServer {
     // listing above is for a human reading the raw stream. See `DevMarkers`.
     if (config.markers)
       println(DevMarkers.line("routes", cli.RenderJson.routesJson(cli.Commands.routes(routes))))
+    println(ClientIpHeader.bootLine(config.clientIpHeader))
   }
 
   private def answer(failure: Throwable, path: String, config: HttpConfig): Response =
@@ -371,7 +356,7 @@ private[eezo] object HttpServer {
                 route.endpoint(
                   routes.identify(
                     readHandshake(
-                      requestOf(request, Method.GET, path, Array.emptyByteArray, params),
+                      requestOf(request, Method.GET, path, Array.emptyByteArray, params, config),
                       config.secret
                     )
                   )
@@ -455,7 +440,7 @@ private[eezo] object HttpServer {
         path: String,
         answerCaller: Throwable => Response
     ): Either[Response, Request] =
-      try Right(readRequest(request, path, config.maxBodySize))
+      try Right(readRequest(request, path, config))
       catch { case failure: Throwable => Left(answerCaller(failure)) }
 
     private def inLayout(
@@ -491,13 +476,9 @@ private[eezo] object HttpServer {
       response.copy(body = response.body.mapHtml(frame))
   }
 
-  /** Reads one request, whole, with the body capped.
-    *
-    * The cap is enforced by reading one byte past it and refusing: a `Content-Length` a client
-    * controls is not a limit, and a stream nobody drains is not an answer either.
-    */
-  private def readRequest(request: JettyRequest, path: String, maxBodySize: Long): Request = {
-    val method = Method
+  private def readRequest(request: JettyRequest, path: String, config: HttpConfig): Request = {
+    val maxBodySize = config.maxBodySize
+    val method      = Method
       .parse(request.getMethod)
       .getOrElse(throw NotImplemented(request.getMethod))
 
@@ -509,7 +490,7 @@ private[eezo] object HttpServer {
 
     // The override is applied here, so that dispatch and every handler downstream see the verb the
     // form asked for rather than the `POST` a browser was able to issue.
-    Request.withMethodOverride(requestOf(request, method, path, body, Map.empty))
+    Request.withMethodOverride(requestOf(request, method, path, body, Map.empty, config))
   }
 
   /** The one place a Jetty request becomes eezo's, for the HTTP handler and the WebSocket creator
@@ -520,9 +501,13 @@ private[eezo] object HttpServer {
       method: Method,
       path: String,
       body: Array[Byte],
-      pathParams: Map[String, String]
+      pathParams: Map[String, String],
+      config: HttpConfig
   ): Request = {
     val headers = headersOf(request)
+    val farEnd  = request.getConnectionMetaData.getRemoteSocketAddress
+    val ips     = sourceIpsOf(farEnd, headers, config.clientIpHeader)
+    config.clientIpWarning.observe(headers, config.clientIpHeader)
     Request(
       method = method,
       path = path,
@@ -531,14 +516,18 @@ private[eezo] object HttpServer {
       body = body,
       pathParams = pathParams,
       secure = Request.isSecure(request.isSecure, headers),
-      sourceIps = sourceIpsOf(request.getConnectionMetaData.getRemoteSocketAddress)
+      sourceIps = ips
     )
   }
 
-  private[http] def sourceIpsOf(farEnd: SocketAddress): SourceIps =
+  private[http] def sourceIpsOf(
+      farEnd: SocketAddress,
+      headers: Map[String, Seq[String]],
+      declared: Option[String]
+  ): SourceIps =
     farEnd match {
       case resolved: InetSocketAddress if !resolved.isUnresolved =>
-        SourceIps.direct(resolved.getAddress)
+        SourceIps.of(resolved.getAddress, headers, declared)
       case _ => throw BadRequest("the connection has no peer IP address")
     }
 

@@ -170,13 +170,15 @@ it serves:
   GET /assets/*file
   WS /eezo/live/:page
   GET /eezo/live.js
+[eezo] the Client IP is the Peer IP: EEZO_CLIENT_IP_HEADER names no header
 serving on http://localhost:8080
 ```
 
-All but the first are the framework's: your assets, then the live layer's socket and client
-script.
+All the routes but the first are the framework's: your assets, then the live layer's socket and
+client script.
 `/eezo/health` is there too, without showing in the list; it answers `ok`, and a deploy's health
-check polls it later.
+check polls it later. The `[eezo]` line is about an application behind a proxy, so it asks nothing
+of you here; the deploy walkthrough covers it.
 
 Open http://localhost:8080. You'll see "it works", a first model to try, and links to the
 tutorials and the docs.

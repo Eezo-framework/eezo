@@ -5,9 +5,9 @@ only when every value it needs is there. This page tells why it works that way. 
 [the configuration reference](../reference/configuration.md#application-conf), and the steps are in
 [configure the application](../how-to/configure-the-application.md).
 
-The framework's own variables, `EEZO_SECRET` and the database ones, are not part of this. They
-come from the environment as the [reference](../reference/configuration.md#environment) lists
-them, and the file does not hold them.
+The framework's own variables, `EEZO_SECRET`, `EEZO_CLIENT_IP_HEADER` and the database ones, are
+not part of this. They come from the environment as the
+[reference](../reference/configuration.md#environment) lists them, and the file does not hold them.
 
 ## One file, committed with the code
 

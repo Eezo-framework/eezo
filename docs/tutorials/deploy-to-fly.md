@@ -132,6 +132,18 @@ This is eezo's migration ordering, delegated to the platform: Fly runs the comma
 machine with the **new** image, *before* any serving machine is updated. A nonzero exit stops the
 deployment and the old version keeps serving. The schema converges before new code takes traffic.
 
+Add one table to the file yourself, and commit it:
+
+```toml
+[env]
+  EEZO_CLIENT_IP_HEADER = 'Fly-Client-IP'
+```
+
+Every request reaches your app from Fly's proxy, so without this variable all your visitors have
+the same Client IP, the address of that proxy. `Fly-Client-IP` is the header in which Fly writes the
+address of the visitor. eezo trusts it fully, so the app must be reachable only from the proxy;
+[the configuration reference](../reference/configuration.md#the-client-ip-header) has the rules.
+
 ## 5. The database
 
 ```bash

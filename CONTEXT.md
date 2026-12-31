@@ -151,10 +151,17 @@ proxy it is the IP address of the proxy.
 _Avoid_: remote address, remote IP, real IP
 
 **Client IP**:
-The IP address that eezo takes as the client's. It is always the Peer IP, because eezo reads no
-header for it, so behind a proxy it is the same for all users. It is not for authorization: who is
-behind a request is the Current user.
+The IP address that eezo takes as the client's. It is the address in the Client IP header when the
+deployment declares one and the request has exactly one IPv4 or IPv6 address there. In all other
+cases it is the Peer IP, so behind a proxy with no Client IP header it is the same for all users. It
+is not for authorization: who is behind a request is the Current user.
 _Avoid_: remote address, remote IP, real IP
+
+**Client IP header**:
+The one header in which the proxy writes the address of the client as one value, such as
+`Fly-Client-IP`. The deployment declares it in the variable `EEZO_CLIENT_IP_HEADER`, and eezo trusts
+it fully. With no declaration eezo reads no header for the Client IP.
+_Avoid_: forwarded header, real IP header
 
 **Client network**:
 What the guard counts a client by. It is the Client IP for IPv4 and the /64 prefix of the Client IP

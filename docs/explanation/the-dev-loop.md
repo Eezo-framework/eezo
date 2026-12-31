@@ -121,7 +121,7 @@ them with `EEZO_DEV_MARKERS`, `eezo dev: routes <json>` and `eezo dev: drift <js
 values `eezo routes --json` and `eezo db status --json` print, and `eezo dev: config <json>`,
 the variables `eezo config` lists with whether each is set and every offender of the read, on
 one line each. The config line comes from `dev` alone, also when boot refuses, and never from
-`run`, so a deployment prints no variable name. `sbt eezoDev` from the
+`run`, so a deployment never prints that list. `sbt eezoDev` from the
 sbt shell is the same console; `sbt "run dev"` by hand is the application alone, without them.
 
 ## What the browser does

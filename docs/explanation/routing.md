@@ -141,6 +141,17 @@ everything a later one could match does boot warn, because the later route can n
 A duplicate, two handwritten routes or two derived ones on the same method and path, is a boot
 error. Neither has a reading under which you meant it, and picking one would hide the mistake.
 
+Boot writes the warnings on every server, production included, through the logger. A route
+that can never match, a derived route that is no longer mounted and a form page that answers
+405 when it is submitted are each worth a line in production, and a switch that hides them
+would be a switch that nobody sets there. Each of the three has its own sentence, so you know
+which one happened. The listing of the table is different: only `eezo dev` prints it. It is a
+convenience for development, and it is there because a `derives` clause that mounts nothing
+does so in silence, so a short or empty table is the only symptom you see. The listing is the
+table after the replacement, so a route that the override warning names is absent from it. It
+goes to stdout as plain lines and not through the logger, because under `dev` the console is
+the developer's, and a log record would wrap the table in a timestamp and a class name.
+
 ## The table is a `def`
 
 `Routes.table()` builds the table every time you call it, and the stores with it. A model with

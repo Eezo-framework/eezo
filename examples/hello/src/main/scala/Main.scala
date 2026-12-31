@@ -15,7 +15,7 @@ import io.eezo.http.RouteTable
   *
   * `main` is inherited and dispatches: `sbt run` serves on port 8080, `sbt "run dev"` (or
   * `sbt eezoDev`) adds the route listing and the reload client, `sbt "run routes"` prints the
-  * table. Every knob of the server is an override beside `port`; override `def boot` for anything
+  * table. The knobs of the server are overrides beside `port`; override `def boot` for anything
   * beyond serving [[routes]].
   */
 object Main extends HttpApp {

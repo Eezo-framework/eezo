@@ -13,12 +13,14 @@ import io.eezo.http.cli.{Commands, Render, RenderJson}
   * }}}
   *
   * The layer is declarative. The application names its [[routes]], and every knob of the server is
-  * an override beside [[port]]; nothing in user code calls `HttpServer.run`. `main` is inherited
-  * from `Dispatch`: `sbt run` boots, `eezo dev` (the plugin's `eezoDev`, or `sbt "run dev"` without
-  * the restart on save) serves with the listing and the reload client on, `eezo routes` prints the
-  * table, `eezo config` lists the variables `application.conf` names, and any other first argument
-  * is unknown. The database layer's commands do not exist here: an application that needs them
-  * depends on `eezo` and extends `EezoApp`, which stacks both layers.
+  * an override beside [[port]], except the header that holds the Client IP, a fact of the
+  * deployment that the variable `EEZO_CLIENT_IP_HEADER` states; nothing in user code calls
+  * `HttpServer.run`. `main` is inherited from `Dispatch`: `sbt run` boots, `eezo dev` (the plugin's
+  * `eezoDev`, or `sbt "run dev"` without the restart on save) serves with the listing and the
+  * reload client on, `eezo routes` prints the table, `eezo config` lists the variables
+  * `application.conf` names, and any other first argument is unknown. The database layer's commands
+  * do not exist here: an application that needs them depends on `eezo` and extends `EezoApp`, which
+  * stacks both layers.
   *
   * [[serve]] is the only call site of `HttpServer.run` in the entry traits, so [[boot]] and `dev`
   * see the same overrides. Both are virtual hooks the umbrella overrides: [[program]] to run `boot`
@@ -29,7 +31,7 @@ import io.eezo.http.cli.{Commands, Render, RenderJson}
   * `Database` and its drift check, runs after the read too and never for a refused one. The `dev`
   * arm alone prints that read's report as the `config` marker, on a good read and on a refusal,
   * since a refused child prints nothing else the dev console could open its pane on; `run` never
-  * does, so a deployment prints no variable name.
+  * does, so a deployment never prints that report.
   */
 trait HttpApp extends ConfigApp {
 
@@ -80,14 +82,23 @@ trait HttpApp extends ConfigApp {
     */
   protected def frameworkRoutes: Seq[Route] = Seq(Assets.route)
 
-  /** The only caller of `HttpServer.run`: boots the server on this trait's overrides and blocks
-    * until it stops. `dev` turns the listing and the reload client on.
+  /** The only caller of `HttpServer.run`: boots the server on this trait's overrides, and on the
+    * Client IP header that `EEZO_CLIENT_IP_HEADER` names, and blocks until it stops. `dev` turns
+    * the listing and the reload client on.
     */
   protected final def serve(table: RouteTable, dev: Boolean = false): Unit =
     HttpServer.run(
       port,
       table ++ RouteTable(frameworkRoutes),
-      HttpConfig(maxBodySize, dev, problems, secret, layout, markers = dev && DevMarkers.enabled)
+      HttpConfig(
+        maxBodySize,
+        dev,
+        problems,
+        secret,
+        layout,
+        markers = dev && DevMarkers.enabled,
+        clientIpHeader = ClientIpHeader.declaredIn(environment)
+      )
     )
 
   /** What `dev` serves. The umbrella overrides it to run the drift check first and serve the drift

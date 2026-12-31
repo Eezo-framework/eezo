@@ -664,6 +664,40 @@ class AccessLogSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
+  test("an upgrade that arrived with the log off logs no line, though the log turns on meanwhile") {
+    val before  = AccessLogSuite.logger.getLevel
+    val turnsOn = RouteTable(
+      Seq(
+        Route.Ws(
+          PathPattern.parse("/rooms/:room"),
+          _ => {
+            AccessLogSuite.logger.setLevel(before)
+            new WsListener {}
+          }
+        )
+      )
+    )
+    AccessLogSuite.logger.setLevel(Level.OFF)
+    try
+      logging { log =>
+        serving(turnsOn) { (_, port) =>
+          assertEquals(
+            handshake(port, "/rooms/lobby", "upgraded-silenced")(),
+            (101, Some("upgraded-silenced"))
+          )
+          assertEquals(AccessLogSuite.logger.getLevel, before)
+          assertEquals(
+            handshake(port, "/rooms/lobby", "upgraded-after") {
+              val _ = log.await("upgraded-after")
+            },
+            (101, Some("upgraded-after"))
+          )
+          log.absent("upgraded-silenced")
+        }
+      }
+    finally AccessLogSuite.logger.setLevel(before)
+  }
+
   test("the endpoint an upgrade builds sees the id the handshake is answered under") {
     val seen      = new AtomicReference[Option[String]](Some("never built"))
     val recording = RouteTable(

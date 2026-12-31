@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 
 import io.eezo.core.html.Html
 import io.eezo.core.html.Tags.*
+import io.eezo.core.support.Captured.captured
 import org.eclipse.jetty.util.thread.VirtualThreadPool
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler
 
@@ -128,6 +129,68 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
     }
   }
 
+  private def bootedWith(
+      variables: Map[String, String],
+      args: List[String]
+  ): (String, List[String]) = {
+    val chosen = freePort()
+    val app    = new HttpApp {
+      override def routes: RouteTable = RouteTable(
+        Seq(
+          Route.Http(
+            Method.GET,
+            PathPattern.parse("/client"),
+            request =>
+              Response(200, Nil, Body.Bytes(request.sourceIps.client.getHostAddress.getBytes))
+          )
+        )
+      )
+      override def port: Int                                      = chosen
+      override def secret: Secret                                 = Secret.throwaway()
+      override private[eezo] def environment: Map[String, String] = variables
+    }
+    @volatile var printed = ""
+    val runner            = new Thread(
+      () => printed = captured(app.run(args))._2,
+      "eezo-client-ip-run"
+    )
+    runner.setDaemon(true)
+    runner.start()
+    val client =
+      try {
+        val _ = awaiting(chosen, HttpServer.HealthPath)
+        send(chosen, "GET", "/client", None, Seq("Fly-Client-IP" -> "198.51.100.4")).body()
+      } finally {
+        HttpServer.stop()
+        runner.join(5000)
+      }
+    (client, printed.linesIterator.map(_.replace(chosen.toString, "PORT")).toList)
+  }
+
+  private val fromTheHeader =
+    "[eezo] the Client IP comes from the Fly-Client-IP header, which EEZO_CLIENT_IP_HEADER names"
+
+  test("an application takes the Client IP header from its environment, and says so at boot") {
+    val declared = Map("EEZO_CLIENT_IP_HEADER" -> "Fly-Client-IP")
+    assertEquals(bootedWith(declared, Nil), ("198.51.100.4", List(fromTheHeader)))
+    val (client, printed) = bootedWith(declared, List("dev"))
+    assertEquals(client, "198.51.100.4")
+    assertEquals(printed.takeRight(2), List(fromTheHeader, "serving on http://localhost:PORT"))
+  }
+
+  test("an application whose environment names no Client IP header reads none") {
+    assertEquals(
+      bootedWith(Map.empty, Nil),
+      (Loopback, List("[eezo] the Client IP is the Peer IP: EEZO_CLIENT_IP_HEADER names no header"))
+    )
+  }
+
+  test("dev prints no routes marker when the environment does not ask for the markers") {
+    val (_, printed) = bootedWith(Map.empty, List("dev"))
+    assertEquals(printed.filter(_.startsWith("eezo dev: ")), Nil)
+    assertEquals(printed.last, "serving on http://localhost:PORT")
+  }
+
   test("stop with nothing running is a no-op") {
     HttpServer.stop()
   }
@@ -221,6 +284,44 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
       )
       assertEquals(response.statusCode(), 413)
       assert(!ran)
+    }
+  }
+
+  test("a body of exactly the cap reaches the handler, and one byte more is a 413") {
+    val browser = handed()
+    val form    = s"${Csrf.Field}=${browser.token.value}"
+    val routes  = RouteTable(
+      Seq(
+        Route.Http(
+          Method.POST,
+          PathPattern.parse("/upload"),
+          request => Response.Ok(Html.text(request.body.length.toString))
+        )
+      )
+    )
+    serving(routes, maxBodySize = form.length.toLong) { (_, port) =>
+      val atTheCap = send(port, "POST", "/upload", Some(browser.cookie), form = Some(form))
+      assertEquals(atTheCap.statusCode(), 200)
+      assertEquals(atTheCap.body(), plainly(form.length.toString))
+      val over = send(port, "POST", "/upload", Some(browser.cookie), form = Some(form + "&"))
+      assertEquals(over.statusCode(), 413)
+    }
+  }
+
+  test("a body over the cap is a 413 before the rest of it arrives") {
+    serving(hello, maxBodySize = 16) { (_, port) =>
+      val socket = new java.net.Socket(Loopback, port)
+      try {
+        socket.setSoTimeout(5000)
+        socket.getOutputStream.write(
+          ("POST /hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n" + "x" * 32)
+            .getBytes(StandardCharsets.US_ASCII)
+        )
+        val reply = new java.io.BufferedReader(
+          new java.io.InputStreamReader(socket.getInputStream, StandardCharsets.US_ASCII)
+        )
+        assertEquals(reply.readLine(), "HTTP/1.1 413 Payload Too Large")
+      } finally socket.close()
     }
   }
 

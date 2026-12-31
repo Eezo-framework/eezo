@@ -8,10 +8,14 @@ import java.net.InetAddress
   * `peer` is the IP address of the other end of the connection. No header changes it. Behind a
   * proxy it is the IP address of the proxy.
   *
-  * `client` is the IP address that eezo takes as the client's. In a request that the server builds,
-  * and in a value from [[SourceIps.direct]], it is equal to `peer`, so behind a proxy it is the
-  * same for all users. Do not use it for authorization: an IP address does not say who sends the
-  * request. The guard says that.
+  * `client` is the IP address that eezo takes as the client's. It is equal to `peer`, unless the
+  * environment variable `EEZO_CLIENT_IP_HEADER` names the header in which your proxy writes the
+  * address of the client, and the request has exactly one IPv4 or IPv6 address there. With no such
+  * variable it is, behind a proxy, the same for all users. eezo trusts that header fully, so set
+  * the variable only when clients cannot reach the application without the proxy.
+  *
+  * Do not use `client` for authorization: an IP address does not say who sends the request. The
+  * guard says that.
   */
 final case class SourceIps private (peer: InetAddress, client: InetAddress) {
 
@@ -28,8 +32,32 @@ object SourceIps {
     */
   def direct(peer: InetAddress): SourceIps = SourceIps(peer, peer)
 
+  /** The source IPs of a request that a proxy at `peer` sent on for `client`. A suite uses it to
+    * give a request built by hand a client that is not the peer.
+    */
+  def behindProxy(peer: InetAddress, client: InetAddress): SourceIps = SourceIps(peer, client)
+
   /** What a request built by hand has: the loopback address of this machine, for the peer and for
     * the client.
     */
   val loopback: SourceIps = direct(InetAddress.getLoopbackAddress)
+
+  private[http] def of(
+      peer: InetAddress,
+      headers: Map[String, Seq[String]],
+      declared: Option[String]
+  ): SourceIps = clientIn(headers, declared).fold(direct(peer))(behindProxy(peer, _))
+
+  private[http] def clientIn(
+      headers: Map[String, Seq[String]],
+      declared: Option[String]
+  ): Option[InetAddress] =
+    declared.map(Request.headerValues(headers, _)) match {
+      case Some(Seq(only)) => literal(only)
+      case _               => None
+    }
+
+  private def literal(value: String): Option[InetAddress] =
+    try Some(InetAddress.ofLiteral(value))
+    catch { case _: IllegalArgumentException => None }
 }
