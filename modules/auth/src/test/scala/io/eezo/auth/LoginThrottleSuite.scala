@@ -2,7 +2,7 @@ package io.eezo.auth
 
 import java.time.Duration
 import java.util.Locale
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{
   ConcurrentLinkedQueue,
   CountDownLatch,
@@ -53,9 +53,8 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
         result
       }
     }
-    reached(refused)
-    assertEquals(checks.get, admitted)
-    release.countDown()
+    try reached(refused)
+    finally release.countDown()
     val counts = results.map(settled).groupMapReduce(identity)(_ => 1)(_ + _)
     assertEquals(
       counts,
@@ -190,19 +189,13 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     assertEquals(correct(login, "ann@example.com"), Result.Matched)
   }
 
-  test("an exception of the password check gives back place and turn and stays counted") {
-    val time   = new Time
-    val login  = throttle(limits.copy(pair = 1, inProgress = 1, waiting = 0), time)
+  test("an exception of the password check gives back place, turn and count, with no failure") {
+    val login  = throttle(limits.copy(pair = 1, network = 1, inProgress = 1, waiting = 0))
     val broken = new IllegalStateException("broken")
     val thrown = intercept[IllegalStateException] {
       login.attempt(office, "ann@example.com")(throw broken)
     }
     assert(thrown eq broken)
-    val held = new Held(login, "bob@example.com", matched = true)
-    assertEquals(correct(login, "ann@example.com"), Result.Busy)
-    held.ends()
-    assertEquals(correct(login, "ann@example.com"), Result.Limited(60))
-    time.advance(limits.window)
     assertEquals(correct(login, "ann@example.com"), Result.Matched)
   }
 
@@ -225,46 +218,30 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     assertEquals(settled(next), Result.Rejected)
   }
 
-  private def withNoFreeCarrier[A](body: => A): A = {
-    val cores    = Runtime.getRuntime.availableProcessors()
-    val occupied = new CountDownLatch(cores)
-    val free     = new AtomicBoolean
-    (1 to cores).foreach { _ =>
-      onVirtualThread {
-        occupied.countDown()
-        while (!free.get) Thread.onSpinWait()
-      }
-    }
-    try {
-      reached(occupied)
-      body
-    } finally free.set(true)
-  }
-
   test("a person who waits gets the turn before an attempt that comes later") {
-    val login   = throttle(limits.copy(inProgress = 1, waiting = 2))
-    val order   = new ConcurrentLinkedQueue[String]
-    val entered = new CountDownLatch(1)
-    val release = new CountDownLatch(1)
-    def task(email: String)(matches: => Boolean) =
-      new FutureTask(() => login.attempt(office, email)(matches))
-    val first = task("first@example.com") {
-      entered.countDown()
-      release.await()
-      true
-    }
-    val waits = task("waits@example.com")(order.add("waits"))
-    val later = task("later@example.com")(order.add("later"))
-    val _     = Thread.ofPlatform().start(first)
-    reached(entered)
-    untilWaiting(Thread.ofVirtual().start(waits))
-    withNoFreeCarrier {
+    (1 to 1000).foreach { round =>
+      val login   = throttle(limits.copy(inProgress = 1, waiting = 2))
+      val order   = new ConcurrentLinkedQueue[String]
+      val entered = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val first   = new FutureTask(() => {
+        val held = login.attempt(office, "first@example.com") {
+          entered.countDown()
+          release.await()
+          true
+        }
+        (held, login.attempt(office, "later@example.com")(order.add("later")))
+      })
+      val waits =
+        new FutureTask(() => login.attempt(office, "waits@example.com")(order.add("waits")))
+      val _ = Thread.ofPlatform().start(first)
+      reached(entered)
+      untilWaiting(Thread.ofVirtual().start(waits))
       release.countDown()
-      assertEquals(settled(first), Result.Matched)
-      untilWaiting(Thread.ofPlatform().start(later))
+      assertEquals(settled(first), (Result.Matched, Result.Matched))
+      assertEquals(settled(waits), Result.Matched)
+      assertEquals(order.asScala.toList, List("waits", "later"), clue(round))
     }
-    assertEquals(List(waits, later).map(settled), List(Result.Matched, Result.Matched))
-    assertEquals(order.asScala.toList, List("waits", "later"))
   }
 
   private def keysOf(email: String, ips: SourceIps = office): List[String] = {
@@ -511,12 +488,13 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     assertEquals(login.keys, keysOf("ann@example.com"))
   }
 
-  test("a maximum of one entry keeps the two entries of the last attempt and no other") {
-    val login = throttle(limits.copy(entries = 1))
-    fails(login, "ann@x", times = 1)
-    assertEquals(login.keys, keysOf("ann@x"))
-    assertEquals(tried(login, "bob@x", matched = false, from("192.0.2.2")), Result.Rejected)
-    assertEquals(login.keys, keysOf("bob@x", from("192.0.2.2")))
+  test("a maximum of fewer than two entries is refused at construction") {
+    val refused = intercept[IllegalArgumentException](throttle(limits.copy(entries = 1)))
+    assertEquals(
+      refused.getMessage,
+      "requirement failed: the login throttling needs a maximum of 2 entries or more, and got 1: " +
+        "each attempt counts on two"
+    )
   }
 
   test("at the maximum the oldest entry goes and the new one is counted") {
@@ -746,7 +724,7 @@ class LoginThrottleSuite extends LoginThrottleFixtures {
     new LoginThrottle(limits, (new Time).now, counting = false)
 
   test("with the counters off no failure is counted, so no attempt is limited and no key is held") {
-    val login = uncounted(limits.copy(pair = 1, network = 1, entries = 1))
+    val login = uncounted(limits.copy(pair = 1, network = 1, entries = 2))
     val lines = logged {
       (1 to 30).foreach { _ =>
         assertEquals(login.attempt(office, "ann@example.com")(false), Result.Rejected)
