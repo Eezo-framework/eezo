@@ -10,9 +10,6 @@ import java.time.{Clock, Duration, Instant}
 import java.util.UUID
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 
-import scala.concurrent.Await
-import scala.concurrent.duration.DurationInt
-
 import io.eezo.core.Id
 import io.eezo.core.html.Attrs
 import io.eezo.core.html.Html
@@ -657,6 +654,10 @@ class GuardSuite extends munit.FunSuite {
   }
 
   test("the login page and its refusal come back in the application's layout, titled Sign in") {
+    refusedInTheLayout()
+  }
+
+  private def refusedInTheLayout(): Unit = {
     // Over the wire, because the frame goes on where the server writes, and the guard never learns
     // that a layout exists.
     val framing: Layout = (_, title, content) =>
@@ -664,9 +665,22 @@ class GuardSuite extends munit.FunSuite {
         Tags.head(title.fold(Html.empty)(Tags.title(_))),
         Tags.body(Attrs.cls := "framed", content)
       )
+    val ownGuard = new Guard[User](
+      find = find,
+      credentials = credentials,
+      tokens = None,
+      login = Url.Mounted("/login"),
+      home = Url.Mounted("/"),
+      lifetime = Guard.DefaultLifetime,
+      clock = clock,
+      throttle = new LoginThrottle(
+        LoginThrottle.Limits.defaults(inProgress = 1),
+        () => System.nanoTime()
+      )
+    )
     val server = HttpServer.start(
       port = 0,
-      routes = app(guard.required[Any]),
+      routes = app(ownGuard.required[Any]),
       config = HttpConfig(layout = framing)
     )
     try {
@@ -692,7 +706,7 @@ class GuardSuite extends munit.FunSuite {
           .header("Content-Type", "application/x-www-form-urlencoded")
           .POST(
             HttpRequest.BodyPublishers.ofString(
-              s"email=ann%40example.com&${Csrf.Field}=$token"
+              s"email=ann%40example.com&password=wrong&${Csrf.Field}=$token"
             )
           )
       )
@@ -738,13 +752,7 @@ class GuardSuite extends munit.FunSuite {
   }
 
   test("the test of the refusal in the layout passes six times in one JVM") {
-    (1 to 6).foreach { _ =>
-      val again = (new GuardSuite)
-        .munitTests()
-        .filter(_.name.startsWith("the login page and its refusal come back"))
-      assertEquals(again.size, 1)
-      again.foreach(test => Await.result(test.body(), 30.seconds))
-    }
+    (1 to 6).foreach(_ => refusedInTheLayout())
   }
 
   test("an unknown email is refused the same way a wrong password is") {
