@@ -1,8 +1,12 @@
 package io.eezo.http
 
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.channels.ServerSocketChannel
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
@@ -10,6 +14,7 @@ import java.util.concurrent.TimeUnit
 
 import io.eezo.core.html.Html
 import io.eezo.core.html.Tags.*
+import org.eclipse.jetty.server.ServerConnector
 import org.eclipse.jetty.util.thread.VirtualThreadPool
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler
 
@@ -30,6 +35,140 @@ class EezoServerSuite extends munit.FunSuite with ServerFixtures {
         )
       )
     )
+
+  private def listener(
+      server: HttpServer
+  ): (bound: InetSocketAddress, host: Option[String], port: Int) = {
+    val connector = server.jetty.getConnectors.head.asInstanceOf[ServerConnector]
+    val channel   = connector.getTransport.asInstanceOf[ServerSocketChannel]
+    val bound     = channel.getLocalAddress.asInstanceOf[InetSocketAddress]
+    (bound = bound, host = Option(connector.getHost), port = server.port)
+  }
+
+  private def withBoundAddress(config: HttpConfig)(
+      use: ((bound: InetSocketAddress, host: Option[String], port: Int)) => Unit
+  ): Unit = {
+    val server = HttpServer.start(0, hello, config)
+    try use(listener(server))
+    finally server.stop()
+  }
+
+  private def assertReachable(bound: InetSocketAddress, port: Int, target: String): Unit = {
+    assert(port > 0)
+    assertEquals(bound.getPort, port)
+    val uri     = new URI("http", null, target, port, "/hello", null, null)
+    val request = HttpRequest.newBuilder(uri).timeout(requestTimeout).build()
+    assertEquals(client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode(), 200)
+  }
+
+  test("the default listener binds all interfaces") {
+    assertEquals(HttpConfig().host, None)
+    serving(hello) { (server, port) =>
+      val (bound, host, _) = listener(server)
+      assertEquals(host, None)
+      assert(bound.getAddress.isAnyLocalAddress)
+      assertReachable(bound, port, target = "127.0.0.1")
+    }
+  }
+
+  test("dev also binds all interfaces by default") {
+    serving(hello, dev = true) { (server, port) =>
+      val (bound, host, _) = listener(server)
+      assertEquals(host, None)
+      assert(bound.getAddress.isAnyLocalAddress)
+      assertReachable(bound, port, target = "127.0.0.1")
+    }
+  }
+
+  test("dev binds only the requested IPv4 loopback on an ephemeral port") {
+    val config = HttpConfig(dev = true, host = Some("127.0.0.1"))
+    withBoundAddress(config) { case (bound, host, port) =>
+      assertEquals(host, config.host)
+      assertEquals(bound.getAddress, InetAddress.getByName("127.0.0.1"))
+      assertReachable(bound, port, target = "127.0.0.1")
+    }
+  }
+
+  test("the listener binds IPv6 loopback when available") {
+    val available = try {
+      new ServerSocket(0, 1, InetAddress.getByName("::1")).close()
+      true
+    } catch { case _: java.net.SocketException => false }
+    assume(available)
+    val config = HttpConfig(host = Some("::1"))
+    withBoundAddress(config) { case (bound, host, port) =>
+      assertEquals(host, config.host)
+      assertEquals(bound.getAddress, InetAddress.getByName("::1"))
+      assertReachable(bound, port, target = "::1")
+    }
+  }
+
+  test("localhost binds a loopback address") {
+    withBoundAddress(HttpConfig(host = Some("localhost"))) { case (bound, host, port) =>
+      assertEquals(host, Some("localhost"))
+      assert(bound.getAddress.isLoopbackAddress)
+      assertReachable(bound, port, target = bound.getAddress.getHostAddress)
+    }
+  }
+
+  test("an unavailable address fails startup") {
+    val failure = intercept[java.io.IOException] {
+      HttpServer.start(0, hello, HttpConfig(host = Some("192.0.2.1"))).stop()
+    }
+    assertEquals(failure.getMessage, "Failed to bind to /192.0.2.1:0")
+  }
+
+  test("a blank host override fails startup") {
+    List("", "  ").foreach { host =>
+      val failure = intercept[IllegalArgumentException] {
+        HttpServer.start(0, hello, HttpConfig(host = Some(host))).stop()
+      }
+      assertEquals(
+        failure.getMessage,
+        "HttpApp.host cannot be blank. Use None to listen on all interfaces."
+      )
+    }
+  }
+
+  test("the dev serving line brackets IPv6 addresses exactly once") {
+    assertEquals(HttpServer.servingLine(None, 8080), "serving on http://localhost:8080")
+    assertEquals(
+      HttpServer.servingLine(Some("127.0.0.1"), 9000),
+      "serving on http://127.0.0.1:9000"
+    )
+    assertEquals(HttpServer.servingLine(Some("::1"), 8080), "serving on http://[::1]:8080")
+    assertEquals(HttpServer.servingLine(Some("[::1]"), 8080), "serving on http://[::1]:8080")
+  }
+
+  List("production" -> Nil, "dev" -> List("dev")).foreach { case (mode, args) =>
+    test(s"HttpApp binds to the configured IPv4 loopback in $mode") {
+      val chosenPort = freePort()
+      val app        = new HttpApp {
+        override def routes: RouteTable   = hello
+        override def port: Int            = chosenPort
+        override def host: Option[String] = Some(Loopback)
+        override def secret: Secret       = EezoServerSuite.this.secret
+      }
+      val runner = new Thread(() => { val _ = app.run(args) }, "eezo-host-run")
+      runner.setDaemon(true)
+      runner.start()
+      try {
+        assertEquals(awaiting(chosenPort, "/hello").statusCode(), 200)
+        val server        = HttpServer.current.getOrElse(fail("HttpApp has no running server"))
+        val (bound, _, _) = listener(server)
+        assertEquals(bound, new InetSocketAddress(Loopback, chosenPort))
+      } finally {
+        HttpServer.stop()
+        runner.join(5000)
+      }
+    }
+  }
+
+  test("a malformed IPv6 literal fails startup without a wildcard fallback") {
+    intercept[java.io.IOException] {
+      HttpServer.start(0, hello, HttpConfig(host = Some("[::invalid]"))).stop()
+    }
+  }
 
   test("run blocks until stop brings the server down, then returns and frees the port") {
     // `run` hands back no handle, so it goes on its own thread and `stop` is the way back. That

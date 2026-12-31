@@ -124,6 +124,14 @@ private[eezo] object HttpServer {
     */
   @volatile private var running: Option[HttpServer] = None
 
+  private[http] def current: Option[HttpServer] = running
+
+  private[http] def servingLine(host: Option[String], port: Int): String = {
+    val address = host.getOrElse("localhost")
+    val name    = if (address.contains(":") && !address.startsWith("[")) s"[$address]" else address
+    s"serving on http://$name:$port"
+  }
+
   /** The health endpoint, answered by the framework on every eezo server, dev and production alike.
     * Deliberately the cheapest possible truth (the server is accepting and answering requests),
     * because a deploy platform's checker and `eezo deploy`'s post-deploy poll both ask it every few
@@ -165,7 +173,7 @@ private[eezo] object HttpServer {
       server.jetty.start()
       // The dev console's last boot line, after the bind so that it is never printed for a port
       // that was taken. `println` like the listing: this is the developer's console, not the log.
-      if (config.dev) println(s"serving on http://localhost:$port")
+      if (config.dev) println(servingLine(config.host, server.port))
       server.jetty.join()
     } finally {
       running = None
@@ -213,6 +221,11 @@ private[eezo] object HttpServer {
     * an unbounded outgoing frame queue that grew a single stalled connection to 293.6 MiB of heap.
     */
   private def build(port: Int, routes: RouteTable, config: HttpConfig): Server = {
+    if (config.host.exists(_.isBlank))
+      throw new IllegalArgumentException(
+        "HttpApp.host cannot be blank. Use None to listen on all interfaces."
+      )
+
     val pool = new VirtualThreadPool()
     // No semaphore ceiling. The pool's default caps concurrent tasks, which reintroduces the
     // queueing that virtual threads exist to remove.
@@ -220,6 +233,7 @@ private[eezo] object HttpServer {
 
     val server    = new Server(pool)
     val connector = new ServerConnector(server)
+    config.host.foreach(connector.setHost)
     connector.setPort(port)
     server.addConnector(connector)
 

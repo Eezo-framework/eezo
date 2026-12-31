@@ -15,6 +15,10 @@ artifact, with a pool built for virtual threads. Nothing Jetty-shaped
 leaves the http module: your handler sees `Request` and `Response`, and the WebSocket
 listener sees `WsConn`, which is an opaque wrapper.
 
+HTTP requests, assets and WebSocket connections share a single listener. By default, the
+server listens on all network interfaces. The `host` and `port` overrides
+on your `Main` control where it listens.
+
 > **Daniel:** the server comparison you ran before settling on Jetty, and what the other
 > candidates lost on, belongs here if you want to say it.
 

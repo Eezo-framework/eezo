@@ -14,17 +14,20 @@ private[eezo] final case class HttpConfig(
     problems: PartialFunction[Throwable, Problem] = HttpConfig.DefaultProblems,
     secret: Secret = HttpConfig.DefaultSecret,
     layout: Layout = Layout.plain,
-    markers: Boolean = false
+    markers: Boolean = false,
+    host: Option[String] = HttpConfig.DefaultHost
 )
 
 private[eezo] object HttpConfig {
 
   /** The one place each setting's default is stated: the case class's parameter defaults read off
-    * these, and so do `HttpApp`'s `maxBodySize` and `problems`. The secret is a `def`: a fresh
-    * throwaway per call, which is what a test wants and what `HttpApp.secret` replaces with the
-    * configured one. The layout has no entry here: its default is `Layout.plain`, a public value an
-    * application can name itself, so a second name for it would be one more thing to keep equal.
+    * these, and so do `HttpApp`'s `host`, `maxBodySize` and `problems`. The secret is a `def`: a
+    * fresh throwaway per call, which is what a test wants and what `HttpApp.secret` replaces with
+    * the configured one. The layout has no entry here: its default is `Layout.plain`, a public
+    * value an application can name itself, so a second name for it would be one more thing to keep
+    * equal.
     */
+  private[http] val DefaultHost: Option[String]                          = None
   private[http] val DefaultMaxBodySize: Long                             = 1.MiB
   private[http] val DefaultDev: Boolean                                  = false
   private[http] val DefaultProblems: PartialFunction[Throwable, Problem] = PartialFunction.empty
