@@ -25,6 +25,7 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
   private val places  = new Semaphore(limits.inProgress + limits.waiting)
   private val turns   = new Semaphore(limits.inProgress, true)
   private var warned  = false
+  private var busyAt  = Option.empty[Long]
 
   def attempt(ips: SourceIps, email: String)(matches: => Boolean): Result = {
     val keys = Keys.of(ips, email)
@@ -40,7 +41,18 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
     if (places.tryAcquire())
       try inTurn(keys, matches)
       finally places.release()
-    else Result.Busy
+    else busy()
+
+  private def busy(): Result = {
+    if (atOnce(opensBusyWindow)) LoginThrottle.warn(LoginThrottle.queueFull(limits))
+    Result.Busy
+  }
+
+  private def opensBusyWindow(at: Long): Boolean = {
+    val opens = busyAt.forall(at - _ >= window)
+    if (opens) busyAt = Some(at)
+    opens
+  }
 
   private def inTurn(keys: Keys, matches: => Boolean): Result = {
     turns.acquire()
@@ -68,9 +80,22 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
     }
   }
 
-  private def settle(keys: Keys, admission: Admission, matched: Boolean): Unit = atOnce { at =>
-    admission.giveBack()
-    if (!matched) entriesOf(keys, at).both.foreach(_.failures += 1)
+  private def settle(keys: Keys, admission: Admission, matched: Boolean): Unit =
+    atOnce { at =>
+      admission.giveBack()
+      if (matched) Nil else failed(entriesOf(keys, at), keys.clientNetwork)
+    }.foreach(LoginThrottle.warn)
+
+  private def failed(entries: Admission, clientNetwork: String): List[String] = {
+    entries.both.foreach(_.failures += 1)
+    List(
+      Option.when(entries.pair.failures == limits.pair)(
+        LoginThrottle.pairAtLimit(clientNetwork, limits.pair)
+      ),
+      Option.when(entries.network.failures == limits.network)(
+        LoginThrottle.networkAtLimit(clientNetwork, limits.network)
+      )
+    ).flatten
   }
 
   private def limited(keys: Keys, at: Long, count: Entry => Int): Option[Result] =
@@ -103,7 +128,7 @@ private[auth] final class LoginThrottle(val limits: LoginThrottle.Limits, val no
   private def warnOnce(): Unit =
     if (!warned) {
       warned = true
-      LoginThrottle.log.log(System.Logger.Level.WARNING, LoginThrottle.atMaximum(limits.entries))
+      LoginThrottle.warn(LoginThrottle.atMaximum(limits.entries))
     }
 
   private def sweep(at: Long): Unit =
@@ -164,6 +189,20 @@ private[auth] object LoginThrottle {
     s"login throttling is at its maximum of $maximum entries, so it removes the oldest ones and " +
       "forgets the failed logins they count; limit the requests to the login in the reverse proxy"
 
+  private def pairAtLimit(clientNetwork: String, limit: Int): String =
+    s"the pair key of one email and the Client network $clientNetwork is at its limit of $limit " +
+      "failed logins, so the login refuses that key until its window ends"
+
+  private def networkAtLimit(clientNetwork: String, limit: Int): String =
+    s"the network key of the Client network $clientNetwork is at its limit of $limit failed " +
+      "logins, so the login refuses that key until its window ends"
+
+  private def queueFull(limits: Limits): String =
+    s"the queue of the login is full (logins in progress: ${limits.inProgress}, waiting places: " +
+      s"${limits.waiting}), so the login is busy for an attempt that finds no waiting place"
+
+  private def warn(message: String): Unit = log.log(System.Logger.Level.WARNING, message)
+
   private final class Entry(val openedAt: Long) {
     var failures: Int   = 0
     var inProgress: Int = 0
@@ -174,14 +213,15 @@ private[auth] object LoginThrottle {
     def giveBack(): Unit  = both.foreach(_.inProgress -= 1)
   }
 
-  private final case class Keys(pair: String, network: String)
+  private final case class Keys(pair: String, network: String, clientNetwork: String)
 
   private object Keys {
     def of(ips: SourceIps, email: String): Keys = {
       val network = ips.clientNetwork.getHostAddress
       Keys(
         digest(s"pair $network ${email.trim.toLowerCase(Locale.ROOT)}"),
-        digest(s"network $network")
+        digest(s"network $network"),
+        network
       )
     }
 

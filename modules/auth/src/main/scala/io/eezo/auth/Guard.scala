@@ -50,15 +50,18 @@ case class Login(email: String, password: Password.Plain) derives Form
   * application that guards a browser page has mounted the page it redirects to without writing a
   * line.
   */
-final class Guard[U] private (
+final class Guard[U] private[auth] (
     find: Id[U] => Option[U],
     credentials: String => Option[(Id[U], Password)],
     tokens: Option[Token => Option[Id[U]]],
     login: Url,
     home: Url,
     lifetime: Duration,
-    clock: Clock
+    clock: Clock,
+    throttle: LoginThrottle
 ) {
+
+  import LoginThrottle.Result
 
   /** Where the logout button posts.
     *
@@ -381,69 +384,49 @@ final class Guard[U] private (
       Guard.page(Form[Login].render(login, Method.POST, None, request.csrf, raw = raw), errors)
     )
 
-  /** The POST behind the login form.
-    *
-    * A failure is a 422 carrying the form again rather than a redirect, matching what a rejected
-    * `Resource` submission does, and it says one thing for a wrong password and for an unknown
-    * email. Which of the two it was is exactly what an attacker is asking. Both failures, the body
-    * that will not decode and the one that decodes and is refused, go through [[rejected]], which
-    * is where what comes back in the inputs is settled.
-    *
-    * A miss pays the bcrypt a hit pays, which is [[Password.matches]]'s doing: the two refusals
-    * cost the same and the clock stops saying which emails exist. The one thing that survives is
-    * `credentials` itself: an application's own query can still take different times for a row that
-    * is there and one that is not, and no amount of hashing here closes that.
-    *
-    * This is the only place a guard verifies anything, which is what makes the paragraph above a
-    * property of the guard rather than a habit every application has to keep.
-    */
   private def submitted: Handler = request =>
-    request
-      .as[Login]
-      .toOption
-      .flatMap { attempt =>
-        val found = credentials(attempt.email)
-        // Computed out here and not inside `found.map`, because a `None` would skip it, and the
-        // miss is the branch that has to pay.
-        val matched =
-          PasswordVerifier.process.matches(
-            found.map { case (_, stored) => stored },
-            attempt.password
-          )
-        found.collect { case (key, _) if matched => key }
+    request.as[Login].toOption.fold(rejected(request)) { attempt =>
+      lazy val found = credentials(attempt.email)
+      val result     = throttle.attempt(request.sourceIps, attempt.email) {
+        PasswordVerifier.process.matches(found.map(_(1)), attempt.password)
       }
-      .fold(rejected(request)) { key =>
-        Response
-          .Redirect(Guard.back(request.session, home))
-          // Rebuilt from empty, so nothing an attacker could have planted in the old session
-          // survives the privilege change, and rotated, so the token does not either. This is the
-          // one place a stamp is ever written: the lifetime runs from the sign in, so refreshing it
-          // anywhere a session is merely read would make it a sliding one and would cost a
-          // `Set-Cookie` on every page that only looks at the session.
-          .withSession(
-            Csrf.rotated(
-              Session.empty
-                .withReserved(Guard.UserEntry, key.show)
-                .withReserved(Guard.StampEntry, Guard.stamped(clock.instant()))
-            )
-          )
-      }
+      attempted(request, result, found.map(_(0)))
+    }
 
-  /** The 422 a refused sign in comes back as: the same page, the one message, and the body that was
-    * submitted rendered back into the inputs.
-    *
-    * The whole body goes in, both when it failed to decode as a [[Login]] and when the email and
-    * the password it decoded to did not match, so the email is there to be typed over. The password
-    * travels in that map too and still never reaches the page: `Form.render` suppresses every field
-    * that renders as a password box, which is where that rule belongs, since it holds for a
-    * rejected `Resource` submission just as much as for this one.
-    *
-    * The message stays on the page rather than becoming a [[FormErrors]] against `email` or
-    * `password`, because an error beside one input says which of the two was wrong.
-    */
+  private def attempted(request: Request, result: Result, key: => Option[Id[U]]): Response =
+    result match {
+      case Result.Matched          => key.fold(rejected(request))(matched(request, _))
+      case Result.Rejected         => rejected(request)
+      case Result.Limited(seconds) => limited(request, seconds)
+      case Result.Busy             => busy(request)
+    }
+
+  private def matched(request: Request, key: Id[U]): Response =
+    Response
+      .Redirect(Guard.back(request.session, home))
+      .withSession(
+        Csrf.rotated(
+          Session.empty
+            .withReserved(Guard.UserEntry, key.show)
+            .withReserved(Guard.StampEntry, Guard.stamped(clock.instant()))
+        )
+      )
+
   private def rejected(request: Request): Response =
-    loginPage(Some("that email and password do not match"), request.form)(request)
-      .copy(status = 422)
+    loginAgain(request, 422, "that email and password do not match")
+
+  private def limited(request: Request, seconds: Long): Response =
+    loginAgain(
+      request,
+      429,
+      s"there are too many sign in attempts; seconds to wait before the next one: $seconds"
+    ).withHeader("Retry-After", seconds.toString)
+
+  private def busy(request: Request): Response =
+    loginAgain(request, 503, "the server is busy; try again in some seconds")
+
+  private def loginAgain(request: Request, status: Int, message: String): Response =
+    loginPage(Some(message), request.form)(request).copy(status = status)
 
   /** The POST behind the logout button.
     *
@@ -563,7 +546,16 @@ object Guard {
       case _: Untokened[?] => None
       case supplied        => Some(supplied)
     }
-    new Guard[U](find, credentials, lookup, login, home, lifetime, clock)
+    new Guard[U](
+      find,
+      credentials,
+      lookup,
+      login,
+      home,
+      lifetime,
+      clock,
+      LoginThrottle.process
+    )
   }
 
   /** What `tokens` is when an application says nothing: a guard that knows no program. */

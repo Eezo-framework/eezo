@@ -138,12 +138,20 @@ class PasswordVerifierSuite extends munit.FunSuite {
   }
 
   test("sign ins still succeed and are still refused after more failed checks than threads") {
+    signInsAfterFailedChecks()
+  }
+
+  private def signInsAfterFailedChecks(): Unit = {
     val login = loginOf(lookup)
     (0 to PasswordVerifier.process.threads).foreach { _ =>
       assert(signIn(login, mangled.email, "secret").isFailure)
     }
     assertEquals(signIn(login, ann.email, "secret").map(_.status), Success(303))
     assertEquals(signIn(login, ann.email, "not it").map(_.status), Success(422))
+  }
+
+  test("the sign ins after failed checks pass six times in one JVM") {
+    (1 to 6).foreach(_ => signInsAfterFailedChecks())
   }
 
   test("one processor gives one thread, sixty four give eight, and between them one is left free") {
@@ -173,6 +181,14 @@ class PasswordVerifierSuite extends munit.FunSuite {
     val threads = held.threads.asScala.toList
     assertEquals(threads.size, 2)
     assert(threads.forall(!_.isVirtual))
+  }
+
+  test("a verifier numbers its threads after the name eezo-password") {
+    val name     = new AtomicReference[String]
+    val verifier =
+      new PasswordVerifier(1, (_, _) => { name.set(Thread.currentThread().getName); true })
+    assert(verifier.matches(None, plain))
+    assertEquals(name.get, "eezo-password-0")
   }
 
   test("a verifier thread is a daemon even when a thread that is not one starts it") {
