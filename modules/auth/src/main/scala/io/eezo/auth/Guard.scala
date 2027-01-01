@@ -37,13 +37,13 @@ case class Login(email: String, password: Password.Plain) derives Form
   *
   * The login it carries is unthrottled, and deliberately: every attempt that decodes, right or
   * wrong, known email or not, costs one bcrypt at [[Password]]'s shipped strength. The process runs
-  * at most eight of them at one time, and fewer on a machine with fewer than nine processors; the
-  * others wait for their turn, with no limit on how many wait. A flood of guesses therefore leaves
-  * the other routes responsive, and an honest sign in waits behind it. A body that will not decode,
-  * an empty password or one past the 72 bytes bcrypt reads, never gets that far. Refusing an
-  * address after so many tries is the reverse proxy's job, where the addresses and the rest of the
-  * application's traffic already are, and not something a guard can do honestly from inside one
-  * process.
+  * at most eight of them at one time, and fewer on a machine with fewer than nine processors,
+  * unless the variable `EEZO_LOGIN_CONCURRENCY` gives another number; the others wait for their
+  * turn, with no limit on how many wait. A flood of guesses therefore leaves the other routes
+  * responsive, and an honest sign in waits behind it. A body that will not decode, an empty
+  * password or one past the 72 bytes bcrypt reads, never gets that far. Refusing an address after
+  * so many tries is the reverse proxy's job, where the addresses and the rest of the application's
+  * traffic already are, and not something a guard can do honestly from inside one process.
   *
   * One guard per user model. `required`, `only` and `except` are how it becomes a [[Guarded]], and
   * every declaration it makes carries [[carries]], the same three route instances, so an
@@ -58,7 +58,7 @@ final class Guard[U] private[auth] (
     home: Url,
     lifetime: Duration,
     clock: Clock,
-    throttle: LoginThrottle
+    throttle: => LoginThrottle
 ) {
 
   import LoginThrottle.Result

@@ -9,7 +9,7 @@ import io.eezo.config.support.ConfigFileLoader
 import io.eezo.core.{Id, Redacted}
 import io.eezo.core.html.Tags.{body, html, p}
 import io.eezo.core.support.Captured.captured
-import io.eezo.db.{Schema, SchemaError, Table}
+import io.eezo.db.{DbApp, Schema, SchemaError, Table}
 import io.eezo.db.engine.{ConnectionUnavailable, Database, Installed}
 import io.eezo.http.{Handler, HttpServer, Method, PathPattern, Response, Route, RouteTable}
 
@@ -215,6 +215,67 @@ class EezoAppSuite extends munit.FunSuite {
     assertEquals(code, 1)
     assertEquals(err.linesIterator.toList, List(missingKey))
     assert(!app.built, "dev built a Database, so the drift check ran, before the Config was read")
+  }
+
+  private class WrongLogin extends Refused {
+    override private[eezo] def environment: Map[String, String] =
+      Map("EEZO_LOGIN_ATTEMPTS" -> "0", "EEZO_LOGIN_THROTTLING" -> "of")
+  }
+
+  private val wrongLogin = List(
+    """[eezo] EEZO_LOGIN_THROTTLING is "of": it must be on or off""",
+    """[eezo] EEZO_LOGIN_ATTEMPTS is "0": it must be a whole number of 1 or more"""
+  )
+
+  test("a wrong variable of the login throttling stops run and dev with no Database built") {
+    List(Nil, List("dev")).foreach { args =>
+      val app              = new WrongLogin
+      val (code, out, err) = captured(app.run(args))
+      assertEquals(code, 1)
+      assertEquals(out, "")
+      assertEquals(err.linesIterator.toList, wrongLogin)
+      assert(!app.built, "a Database was built for an application that cannot start")
+      assert(!app.booted)
+    }
+  }
+
+  test("a refused Config and a wrong variable of the login throttling are one refusal") {
+    val (code, _, err) = refused(new WrongLogin, Nil)
+    assertEquals(code, 1)
+    assertEquals(err.linesIterator.toList, missingKey :: wrongLogin)
+  }
+
+  test("a db command and a job on DbApp alone work with a wrong variable of the login throttling") {
+    val (listed, _, usage) = captured(new WrongLogin().run(List("db", "ddl")))
+    assertEquals(listed, 0, usage)
+    var ran = false
+    val job = new DbApp {
+      override private[eezo] def environment: Map[String, String] = (new WrongLogin).environment
+      override def schema: Schema                                 = Schema.empty
+      override def databaseUrl: String = "jdbc:postgresql://nowhere:1/none"
+      override def boot(): Unit        = ran = true
+    }
+    assertEquals(captured(job.run(Nil)), (0, "", ""))
+    assert(ran)
+  }
+
+  test("a good boot writes the numbers of the login throttling once, on run and on dev") {
+    val app = new Recording {
+      override private[eezo] def environment: Map[String, String] =
+        Map("EEZO_LOGIN_CONCURRENCY" -> "1")
+      override protected def devServer(): Unit = ()
+    }
+    List(Nil, List("dev")).foreach { args =>
+      val (code, out, _) = captured(app.run(args))
+      assertEquals(code, 0)
+      assertEquals(
+        out.linesIterator.toList,
+        List(
+          "[eezo] login throttling: 5 per pair, 25 per network, window 60s, 1 in progress, " +
+            "16 waiting, 100000 entries"
+        )
+      )
+    }
   }
 
   test("help lists config once on the umbrella, though both layers bring it") {

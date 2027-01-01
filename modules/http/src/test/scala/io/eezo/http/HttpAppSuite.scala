@@ -137,6 +137,15 @@ class HttpAppSuite extends munit.FunSuite {
     assert(app.developed)
   }
 
+  test("with no eezo-auth a variable of the login throttling is not read, and boot says nothing") {
+    List(Nil, List("dev")).foreach { args =>
+      assertEquals(
+        captured(new Boothed(Map("EEZO_LOGIN_ATTEMPTS" -> "0")).run(args)),
+        (0, "", "")
+      )
+    }
+  }
+
   test("help lists config once, and config prints nothing for a build that names no class") {
     val (code, out, _) = captured(new Recording().run(List("help")))
     assertEquals(code, 0)

@@ -90,6 +90,13 @@ installed and read by its type. A section has no default and is never optional: 
 theirs.
 _Avoid_: group, sub config, namespace
 
+**Boot check**:
+What boot asks about the framework's own variables after it reads the Config and before the
+application starts. It answers with one line for each wrong value, and those lines and the ones of a
+refused Config are one refusal. Its one source today is the Login variables, on an application that
+serves and has `eezo-auth` on its classpath. A command that starts nothing never asks it.
+_Avoid_: validation, preflight, health check
+
 ### How Form and Resource relate
 
 Form is what a handler calls. Resource is what writes handlers, and every handler it writes calls
@@ -270,6 +277,13 @@ finds no Waiting place is Busy; the two are refused before the password check. I
 the email alone, because then anyone who knows an email could lock its account.
 _Avoid_: rate limiter, lockout, login defence, brute force protection
 
+**Login variables**:
+The seven `EEZO_LOGIN_*` variables, the only place where a deployment sets the Login throttling: its
+six numbers, and the switch `EEZO_LOGIN_THROTTLING`. With the switch at `off` no failure is counted
+and no attempt is Limited, but the bound on the Logins in progress and on the Waiting places stays.
+They belong to the process and not to a Guard. A wrong value is never replaced by a default.
+_Avoid_: login settings, login options, throttling config
+
 **Pair key**:
 What the login throttling counts the failures of one person by: the Client network and the email,
 trimmed and in lower case. It is kept as a digest and never as text.
@@ -277,7 +291,7 @@ _Avoid_: account key, user key, email key
 
 **Network key**:
 What the login throttling counts the failures of a whole Client network by, whatever the email. Its
-limit is higher than the limit of the pair key, because an office can be one Client network.
+default limit is higher than the one of the pair key, because an office can be one Client network.
 _Avoid_: IP key, client key
 
 **Window**:

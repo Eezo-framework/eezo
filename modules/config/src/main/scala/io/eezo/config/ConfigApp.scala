@@ -16,34 +16,36 @@ import io.eezo.core.internal.Json
   * holds.
   *
   * The entry object names nothing: the build names the class, the plugin writes the object that
-  * holds it, and [[Config.Root.generated]] finds that object. A build that names no class reads
-  * nothing and starts as it did before this trait existed.
+  * holds it, and [[Config.Root.generated]] finds that object. A build that names no class reads no
+  * file, and only a wrong variable of the framework itself, on `HttpApp`, can refuse its start.
   */
 trait ConfigApp extends Dispatch {
 
   /** The one place boot reads the process's environment, so a suite hands a map instead. */
   private[eezo] def environment: Map[String, String] = sys.env
 
+  private[eezo] def bootCheck: BootCheck = BootCheck.none
+
   /** Reads and installs the Config before `body`, and on a refusal prints each offender and runs
     * nothing, so that no port is bound and no pool is opened for an application that cannot start.
-    * `program` goes through it, and the http layer's `dev` arm goes through [[reporting]] instead,
-    * so that it gets the same one read and its report as well. No other command reads a value.
+    * On `HttpApp`, a wrong variable of the login throttling is an offender too, when `eezo-auth` is
+    * on the classpath. `program` goes through it, and the http layer's `dev` arm goes through
+    * [[reporting]] instead, so that it gets the same one read and its report as well. No other
+    * command reads a value.
     */
   protected final def configured(flags: List[String])(body: => Unit): Int =
     reporting(flags)(_ => ())(body)
 
-  /** [[configured]], handing `told` the report of the read before `body` runs or the refusal is
-    * printed: what the http layer's `dev` arm prints for the dev console. The same one read, so the
-    * console sees what boot decided. A build that names no class has no report, and `told` never
-    * runs.
-    */
   private[eezo] final def reporting(
       flags: List[String]
   )(told: ConfigReport => Unit)(body: => Unit): Int = {
-    val report = ConfigApp.boot(environment)
+    val env    = environment
+    val report = ConfigApp.boot(env)
     report.foreach(told)
-    report.fold(Nil)(_.lines) match {
+    val check = bootCheck(env)
+    report.fold(Nil)(_.lines) ++ check.left.getOrElse(Nil) match {
       case Nil =>
+        check.foreach(announce => announce())
         body
         0
       case lines => refuse(flags, lines)

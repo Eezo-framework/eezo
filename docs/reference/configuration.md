@@ -14,6 +14,13 @@ override the entry traits offer, with their defaults. The types are in [the API]
 | `DATABASE_URL` | the three above, when they're unset | `jdbc:postgresql://localhost:5442/eezo`, `postgres`, `postgres` | the `postgres://user:pass@host/db` form a platform injects |
 | `EEZO_DB_POOL_SIZE` | `DbInit.databasePoolSize` | 10 | below 1, or not a number, falls back to the default |
 | `EEZO_DB_ACQUIRE_TIMEOUT` | `DbInit.databaseAcquireTimeout` | 5000 | milliseconds; below 250 falls back to the default |
+| `EEZO_LOGIN_THROTTLING` | boot, with `eezo-auth` | `on` | `on` or `off`; [the login throttling](#the-login-throttling) has the rules of this variable and of the six below |
+| `EEZO_LOGIN_ATTEMPTS` | boot, with `eezo-auth` | 5 | failed logins in one window for one email from one Client network |
+| `EEZO_LOGIN_NETWORK_ATTEMPTS` | boot, with `eezo-auth` | 25 | failed logins in one window from one Client network |
+| `EEZO_LOGIN_WINDOW` | boot, with `eezo-auth` | 60 | seconds |
+| `EEZO_LOGIN_CONCURRENCY` | boot, with `eezo-auth` | the processors less one, at least 1 and at most 8 | logins in progress at one time, and the threads that check passwords |
+| `EEZO_LOGIN_WAITING` | boot, with `eezo-auth` | 16 times `EEZO_LOGIN_CONCURRENCY` | logins that wait for their turn |
+| `EEZO_LOGIN_ENTRIES` | boot, with `eezo-auth` | 100000 | entries that hold the counts, two for each email and Client network at most; the minimum is 2 |
 
 The `EEZO_DB_*` variables always win. When all three are unset and `DATABASE_URL` is set, it's
 parsed into them. The rules of that parse:
@@ -27,6 +34,54 @@ parsed into them. The rules of that parse:
 
 Under `eezo dev` the sbt plugin sets `EEZO_SECRET` to one value per sbt session, unless sbt's
 own environment already has one.
+
+### The login throttling
+
+The login of a guard counts failed logins, and it bounds the logins that run at one time. The
+seven `EEZO_LOGIN_*` variables set it for the whole process, so two guards have the same numbers.
+No member of the code and no key of `application.conf` sets them.
+
+A failed login counts for its email and Client network together, and for its Client network alone.
+At either limit the login answers 429 until the window ends. When `EEZO_LOGIN_CONCURRENCY` logins
+are in progress and `EEZO_LOGIN_WAITING` more wait, the next one gets a 503.
+
+`EEZO_LOGIN_THROTTLING=off` turns off the two counters and the 429. The queue and the 503 stay,
+because they do not use the address of the client.
+
+Boot reads the seven variables before the server binds its port, for `sbt run` with no arguments
+and for `dev`, on each application that has `eezo-auth` on its classpath, also when it has no
+login. Every application on `EezoApp` has it. **A wrong value stops the boot**: boot writes one line
+for each error to stderr, after the lines of a refused `application.conf`, and exits with code 1.
+It builds no `Database` and writes no stack trace.
+
+| when | line |
+|---|---|
+| a number other than `EEZO_LOGIN_ENTRIES` is not digits only, or is 0 | `[eezo] <VAR> is "<value>": it must be a whole number of 1 or more` |
+| `EEZO_LOGIN_ENTRIES` is not digits only, or is less than 2 | `[eezo] EEZO_LOGIN_ENTRIES is "<value>": it must be a whole number of 2 or more` |
+| a number is too large | `[eezo] <VAR> is "<value>": it must be 2147483647 or less` |
+| the switch has another value | `[eezo] EEZO_LOGIN_THROTTLING is "<value>": it must be on or off` |
+| the limit of a Client network is not greater than the logins in progress | `[eezo] EEZO_LOGIN_NETWORK_ATTEMPTS (4) must be greater than EEZO_LOGIN_CONCURRENCY (8)` |
+
+An empty value is a wrong value, and so is one with a space or with an upper case letter. The last
+row also applies to a default and with the switch at `off`: without it, correct logins in progress
+from one Client network could take all the places of that network.
+
+This is different from `EEZO_DB_POOL_SIZE`, where a wrong value falls back to the default. These
+variables protect the login, and security is too important for a silent default: you would believe
+in a limit that is not there.
+
+A good boot writes the six numbers in use to stdout. With `off` it writes one warning to the log
+instead:
+
+| when | line |
+|---|---|
+| the counters are on | `[eezo] login throttling: 5 per pair, 25 per network, window 60s, 1 in progress, 16 waiting, 100000 entries` |
+| the counters are off | `EEZO_LOGIN_THROTTLING is off, so the two counters of the login throttling and their 429 are off, while its queue (logins in progress: 1, waiting places: 16) and the 503 stay` |
+
+The commands that do not start the application, `routes`, `config`, `help` and the `db` commands,
+work with a wrong value. So does a job on `DbApp`, which has no login. A process that starts in
+another way, such as a console, throws an `IllegalStateException` with the same lines at its first
+login.
 
 ## `application.conf`
 

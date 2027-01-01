@@ -29,6 +29,9 @@ class GuardThrottlingSuite extends LoginThrottleFixtures {
   private val find: Id[User] => Option[User] = id => Option.when(id == someone.id)(someone)
 
   private def guardOn(throttle: LoginThrottle)(credentials: Credentials): Guard[User] =
+    guardAsking(throttle)(credentials)
+
+  private def guardAsking(throttle: => LoginThrottle)(credentials: Credentials): Guard[User] =
     new Guard[User](
       find = find,
       credentials = credentials,
@@ -114,10 +117,10 @@ class GuardThrottlingSuite extends LoginThrottleFixtures {
     }
   }
 
-  private final class HeldPlace(limits: Limits) {
+  private final class HeldPlace(limits: Limits, counting: Boolean = true) {
     private val entered = new CountDownLatch(1)
     private val release = new CountDownLatch(1)
-    val throttle        = new LoginThrottle(limits, (new Time).now)
+    val throttle        = new LoginThrottle(limits, (new Time).now, counting)
     private val holder  = new Site(
       guardOn(throttle),
       () => {
@@ -278,6 +281,30 @@ class GuardThrottlingSuite extends LoginThrottleFixtures {
     assertEquals(after.status, 200)
     assertEquals(after.headers, before.headers)
     assertEquals(htmlOf(after), htmlOf(before))
+  }
+
+  test("with the counters off no failure gives a 429, and the correct password signs in") {
+    val off   = new LoginThrottle(defaults, (new Time).now, counting = false)
+    val login = new Site(guardOn(off))
+    login.fails("ann@example.com", times = defaults.network + 1)
+    val signedIn = login.signIn("ann@example.com", "secret")
+    assertEquals(signedIn.status, 303)
+    assertEquals(named(signedIn), Some(someone.id.show))
+  }
+
+  test("with the counters off a login that finds no waiting place still gets the 503") {
+    val held  = new HeldPlace(alone, counting = false)
+    val login = new Site(guardOn(held.throttle))
+    assertEquals(login.signIn("ann@example.com", "secret").status, 503)
+    held.ends()
+    assertEquals(login.signIn("ann@example.com", "secret").status, 303)
+  }
+
+  test("a guard asks for the login throttling at a login, so its routes exist without one") {
+    val login = new Site(guardAsking(throw new IllegalStateException("a wrong variable")))
+    assertEquals(login.answers(browser(Method.GET, "/login")).status, 200)
+    val thrown = intercept[IllegalStateException](login.signIn("ann@example.com", "secret"))
+    assertEquals(thrown.getMessage, "a wrong variable")
   }
 
   test("two guards an application builds share the counts of the process") {
