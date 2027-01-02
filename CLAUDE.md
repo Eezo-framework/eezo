@@ -14,3 +14,5 @@ Two things the gate learns late: an example's README is a site page, so a new on
 The shell is zsh: quote globs (`--include='*.scala'`) and never start a word with `=`.
 
 Prose, in docs, scaladoc and commit messages, contains no dash characters; `bin/prose-check <paths>` lists the offenders.
+
+A demo recording for a pull request is the work of the `eezo-demo-recorder` agent in `.claude/agents`, which drives a terminal with `bin/lib/demo.sh` and returns masked GIFs. `bin/pr-media` puts the GIFs on `media/pr-N`; posting the comment stays a separate, deliberate step.
