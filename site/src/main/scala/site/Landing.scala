@@ -325,10 +325,6 @@ object Landing {
       "Should be able to test Eezo applications with built-in request builders, signed-in sessions, rollbacks, and Postgres containers."
     ),
     Roadmap.Item(
-      "Security policy and login throttling",
-      "A SECURITY.md with a disclosure process, and sign-in attempts throttled so a password guard can't be brute forced."
-    ),
-    Roadmap.Item(
       "Database joins",
       "Case classes can use Ref to other case classes, but in a 1-1 relationship. We want to add hasMany and belongsTo over Ref and joins with eager loading so a list page doesn't run N+1 queries."
     ),
